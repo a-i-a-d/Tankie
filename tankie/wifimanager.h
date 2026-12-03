@@ -52,6 +52,10 @@ class WiFiManager {
   // Call from loop(): performs the deferred reboot after a config was saved.
   void loop();
 
+  // Optional hook run right before the deferred reboot's delay (issue #153),
+  // used by the sketch to stop the motors. NULL = no hook.
+  void setPreRebootHook(void (*hook)()) { _preRebootHook = hook; }
+
   // True while the ESP is serving the config portal (stored network failed).
   bool inConfigMode() const { return _inConfigMode; }
 
@@ -75,6 +79,7 @@ class WiFiManager {
   String _apPassword;
   bool _inConfigMode = false;
   bool _rebootPending = false;
+  void (*_preRebootHook)() = nullptr;
 
   bool connectSTA(unsigned long timeoutMs);
   void startPortal();

@@ -39,6 +39,22 @@ std::string host_ws_text_all;   // AsyncWebSocket::textAll() capture
 WiFiClass WiFi;
 FSClass LittleFS;
 ESPClass ESP;
+int host_restart_count = 0;
+int host_pwm_at_restart[64];
+void ESPClass::restart() {
+  host_restart_count++;
+  for (int i = 0; i < 64; i++) host_pwm_at_restart[i] = host_pwm[i];
+}
+
+// delay(): no sleep on the host. Long waits (the 3 s pre-reboot delay) are
+// recorded with the PWM outputs at the moment the wait began (issue #153).
+int host_long_delay_count = 0;
+int host_pwm_at_long_delay[64];
+void delay(unsigned long ms) {
+  if (ms < 1000) return;
+  host_long_delay_count++;
+  for (int i = 0; i < 64; i++) host_pwm_at_long_delay[i] = host_pwm[i];
+}
 ElegantOTAClass ElegantOTA;
 
 // --- EEPROM shim state (issue #54): the 4 KB reserved sector image (0xFF = blank) ---

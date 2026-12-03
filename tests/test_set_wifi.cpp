@@ -30,6 +30,7 @@
 #include "wificfg.h"
 #include "netstate.h"
 #include <EEPROM.h>
+#include <ESP8266WiFi.h>   // issue #153: host_restart_count / host_pwm_at_restart
 
 #include <cstdio>
 #include <cstring>
@@ -290,6 +291,47 @@ TEST(reboot_command_sets_pending) {
   proto.injectLine("{\"cmd\":\"reboot\"}");
   CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
   CHECK(proto.rebootPending());
+}
+
+// Issue #153: the reboot path must stop the motors BEFORE the 3 s delay and
+// the ESP.restart() (loop() does not run during the delay). The shim records
+// the PWM outputs at the moment restart() is called.
+TEST(reboot_stops_motors_before_restart) {
+  resetWifi();
+  host_restart_count = 0;
+  host_long_delay_count = 0;
+  tank.setSpeed(150);
+  tank.setSteer(40);
+  CHECK(host_pwm[PWMA] != 0 || host_pwm[PWMB] != 0);   // motors were running
+  proto.injectLine("{\"cmd\":\"reboot\"}");
+  proto.loop();                                        // delay + restart
+  CHECK_EQ_INT(host_long_delay_count, 1);              // the 3 s pre-reboot wait
+  CHECK_EQ_INT(host_pwm_at_long_delay[PWMA], 0);       // ...began with motors stopped
+  CHECK_EQ_INT(host_pwm_at_long_delay[PWMB], 0);
+  CHECK_EQ_INT(host_restart_count, 1);
+  CHECK_EQ_INT(host_pwm_at_restart[PWMA], 0);
+  CHECK_EQ_INT(host_pwm_at_restart[PWMB], 0);
+  host_restart_count = 0;
+  host_long_delay_count = 0;
+}
+
+// A set_wifi save also stops the motors before the reboot.
+TEST(set_wifi_stops_motors_before_restart) {
+  resetWifi();
+  host_restart_count = 0;
+  host_long_delay_count = 0;
+  tank.setSpeed(-120);
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"home\",\"pass\":\"secret123\"}");
+  CHECK(proto.rebootPending());
+  proto.loop();
+  CHECK_EQ_INT(host_long_delay_count, 1);
+  CHECK_EQ_INT(host_pwm_at_long_delay[PWMA], 0);
+  CHECK_EQ_INT(host_pwm_at_long_delay[PWMB], 0);
+  CHECK_EQ_INT(host_restart_count, 1);
+  CHECK_EQ_INT(host_pwm_at_restart[PWMA], 0);
+  CHECK_EQ_INT(host_pwm_at_restart[PWMB], 0);
+  host_restart_count = 0;
+  host_long_delay_count = 0;
 }
 
 // A fresh begin() clears a stale reboot-pending flag (so a reboot that was

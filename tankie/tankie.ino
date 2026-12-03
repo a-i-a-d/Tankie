@@ -40,8 +40,9 @@ float R2 = 33000;
 // Serial control protocol (issue #29) — the single hardened entry
 // point for motor/servo commands over the USB-serial link.
 SerialProto serialProto(&tank, &servoPan, &servoTilt, getBatVoltage, R1, R2);
-long batInterval = 1000;
-long batTimer;
+// Issue #153: unsigned so the wrap-safe `millis() - batTimer` difference is used.
+unsigned long batInterval = 1000;
+unsigned long batTimer = 0;
 
 // Current state (updated by the websocket handler, broadcast to clients)
 int currentSpeed = 0;
@@ -142,6 +143,23 @@ void registerOtaRoutes() {
 }
 
 
+// Issue #153: set once a reboot is pending. While it is set the WebSocket
+// drive command is ignored: SDK callbacks (AsyncWebSocket) still run during
+// the reboot delay(), and a drive frame would re-energise the motors.
+bool rebootInProgress = false;
+
+// Issue #153: stop the motors before a deferred reboot (set_wifi / reboot /
+// config-portal save). loop() does not run during the reboot delay, so the
+// stop is applied here, immediately (TankDrive::setSpeed drives the H-bridge
+// directly). Registered as the pre-reboot hook on WiFiManager and SerialProto.
+void stopMotorsBeforeReboot() {
+  rebootInProgress = true;
+  currentSpeed = 0;
+  currentSteer = 0;
+  tank.setSpeed(0);
+  tank.setSteer(0);
+}
+
 void setup() {
   setMotorsSafe();   // issue #44 C: first statement, before Serial/LittleFS/servos
 
@@ -176,6 +194,8 @@ void setup() {
   // WiFi: connect to the saved network (ssid.txt/pass.txt on LittleFS),
   // or open the "tankie-esp" config portal AP (http://192.168.4.1:8080)
   // when nothing is saved or the network is unreachable.
+  wifiManager.setPreRebootHook(stopMotorsBeforeReboot);
+  serialProto.setPreRebootHook(stopMotorsBeforeReboot);
   wifiManager.begin(APSSID, APPSK);
 
   // Port 80 always serves the tank control page (even in config mode, so the
@@ -231,7 +251,7 @@ void loop()
   ElegantOTA.loop();
   wifiManager.loop();
   ws.cleanupClients();
-  if (millis() > batInterval + batTimer ) {
+  if (millis() - batTimer >= batInterval) {   // wrap-safe (issue #153)
     batTimer = millis();
     vin = getBatVoltage(R1, R2);
     // send battery Value to server
@@ -397,6 +417,10 @@ void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
       }
 
       if (strcmp(cmd, "drive") == 0) {
+        if (rebootInProgress) {   // issue #153: no motor moves during a reboot
+          Serial.println("drive: ignored, reboot pending");
+          return;
+        }
         int speed = 0, steer = 0;
         bool hasSpeed = wsJsonGetInt(msg, "speed", &speed);
         bool hasSteer = wsJsonGetInt(msg, "steer", &steer);

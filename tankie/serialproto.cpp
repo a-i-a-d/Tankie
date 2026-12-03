@@ -75,13 +75,26 @@ void SerialProto::begin() {
   emitHello();
 }
 
+void SerialProto::haltForReboot() {
+  tank_->setSpeed(0);
+  tank_->setSteer(0);
+  speed_ = 0;
+  steer_ = 0;
+  if (preRebootHook_) preRebootHook_();
+}
+
 void SerialProto::loop() {
   // Issue #56: a set_wifi save/reset (or an explicit reboot) is pending.
   // Delay so the ack reaches the Pi, then reboot (mirrors WiFiManager::loop()
   // after a config save). The host shim's ESP.restart() is a no-op, so the
   // unit tests stay safe.
   if (rebootPending_) {
+    // Issue #153: stop the motors before the delay (loop() does not run
+    // during it, but SDK callbacks such as WebSocket frames do). setSpeed /
+    // setSteer drive the H-bridge immediately.
+    haltForReboot();
     delay(SERIAL_WIFI_REBOOT_DELAY_MS);
+    haltForReboot();   // re-apply right before the restart
     ESP.restart();
     return;   // on the target this never returns
   }
@@ -518,7 +531,7 @@ void SerialProto::handleReboot() {
 void SerialProto::stepSweep() {
   if (!sweepActive_) return;
   unsigned long now = millis();
-  if (now < nextStepMs_) return;
+  if ((long)(now - nextStepMs_) < 0) return;   // wrap-safe (issue #153)
 
   // Apply the next position.
   int pos = from_ + (to_ - from_) * stepIdx_ / steps_;
