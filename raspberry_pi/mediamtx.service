@@ -8,7 +8,7 @@ Wants=network-online.target
 Type=simple
 # /usr/local/mediamtx holds the binary; the config lives in /etc/tankie (issue #53).
 WorkingDirectory=/usr/local/mediamtx
-ExecStart=/usr/local/mediamtx /etc/tankie/mediamtx.yml
+ExecStart=/usr/local/mediamtx/mediamtx /etc/tankie/mediamtx.yml
 Restart=on-failure
 RestartSec=3
 # The camera source is started/stopped on demand by mediamtx itself, so the

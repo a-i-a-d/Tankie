@@ -72,4 +72,27 @@ grep -q 'TANKIE_SER_DIR' "${setup_sh}" \
   || fail "setup.sh must define TANKIE_SER_DIR"
 ok "setup.sh forwards to setup-serial.sh and defines TANKIE_SER_DIR"
 
+# --- 5. mediamtx.service ExecStart must run the binary setup.sh installs ------
+# setup.sh defines BIN="${INSTALL_DIR}/mediamtx" with INSTALL_DIR="...", so
+# resolve BIN by substituting INSTALL_DIR (issue #155: ExecStart pointed at
+# the directory, so systemd could not start mediamtx).
+MTX_UNIT=raspberry_pi/mediamtx.service
+install_dir="$(sed -n 's/^INSTALL_DIR="\([^"]*\)"$/\1/p' "${setup_sh}")"
+bin_tpl="$(sed -n 's/^BIN="\([^"]*\)"$/\1/p' "${setup_sh}")"
+if [ -z "${install_dir}" ] || [ -z "${bin_tpl}" ]; then
+  fail "setup.sh must define INSTALL_DIR and BIN as plain quoted assignments"
+fi
+setup_bin="${bin_tpl//\$\{INSTALL_DIR\}/${install_dir}}"
+exec_bin="$(sed -n 's|^ExecStart=\([^ ]*\).*$|\1|p' "${MTX_UNIT}")"
+if [ "$(grep -c '^ExecStart=' "${MTX_UNIT}")" -ne 1 ]; then
+  fail "mediamtx.service must have exactly one ExecStart= line"
+fi
+if [ -z "${exec_bin}" ]; then
+  fail "mediamtx.service ExecStart must name a binary"
+fi
+if [ "${exec_bin}" != "${setup_bin}" ]; then
+  fail "mediamtx.service ExecStart binary (${exec_bin}) must equal setup.sh BIN (${setup_bin})"
+fi
+ok "mediamtx.service ExecStart binary matches setup.sh BIN (${setup_bin})"
+
 echo "[pi_install_check] all checks passed (issue #53)"
