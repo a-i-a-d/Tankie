@@ -31,6 +31,11 @@ enum { HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_PATCH };
 inline std::string host_wsQueryParam = "";
 inline int host_lastSendCode = 0;
 inline std::string host_lastSendBody = "";
+// issue #145: port-80 server bookkeeping - whether begin() ran, and the
+// handler registered for GET "/" (so the tests can drive the root page).
+inline bool host_server80_begun = false;
+class AsyncWebServerRequest;
+inline void (*host_server80_rootGet)(AsyncWebServerRequest*) = nullptr;
 
 class AsyncWebParameter {
  public:
@@ -76,7 +81,7 @@ class AsyncWebServer {
  public:
   AsyncWebServer(uint16_t port) : port_(port) {}
   void on(const String& uri, int method, void (*fn)(AsyncWebServerRequest*)) {
-    (void)uri; (void)method; (void)fn;
+    if (port_ == 80 && method == HTTP_GET && uri == "/") host_server80_rootGet = fn;
   }
   // The ElegantOTA library (v4) registers /ota/upload with a body handler
   // (the real library's 5-arg on()); the shim accepts and ignores it so
@@ -89,7 +94,7 @@ class AsyncWebServer {
   void onNotFound(void (*fn)(AsyncWebServerRequest*)) { (void)fn; }
   void onRequestBody(void (*fn)(AsyncWebServerRequest*, uint8_t*, size_t)) { (void)fn; }
   void addHandler(AsyncWebSocket* ws) { (void)ws; }
-  void begin() {}
+  void begin() { if (port_ == 80) host_server80_begun = true; }
  private:
   uint16_t port_;
 };
