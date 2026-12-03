@@ -919,3 +919,95 @@ TEST(issue159_wifi_long_ssid_is_truncated_to_valid_line) {
   netState.ip = "";
   netState.mode = "";
 }
+
+// ---------------------------------------------------------------------------
+// Issue #158 — over-long lines are discarded, never truncated and run.
+// The line buffer holds 255 content bytes (lineBuf_[256] minus the NUL).
+// ---------------------------------------------------------------------------
+
+// Build a line of exactly `total` bytes: a valid drive prefix, then a
+// padding string value that makes up the rest. Truncating the line would
+// still leave a parseable drive command (speed 50), so these tests fail if
+// the truncated head is executed.
+static std::string paddedDriveLine(size_t total) {
+  std::string prefix = "{\"cmd\":\"drive\",\"speed\":50,\"steer\":0,\"pad\":\"";
+  std::string suffix = "\"}";
+  size_t padLen = total - prefix.size() - suffix.size();
+  return prefix + std::string(padLen, 'x') + suffix;
+}
+
+TEST(serial_overlong_line_not_executed_and_reports_overflow) {
+  resetProto();
+  std::string line = paddedDriveLine(300);
+  host_feed_serial(line + "\n");
+  proto.loop();
+  CHECK(proto.seq() == 0);                 // not executed, no ack
+  CHECK(proto.speed() == 0);
+  CHECK(host_pwm[PWMA] == 0);              // motors untouched
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"overflow\"}"));
+  CHECK(!capturedContains("\"type\":\"ack\""));
+}
+
+TEST(serial_line_after_overflow_is_read_normally) {
+  resetProto();
+  std::string line = paddedDriveLine(300);
+  host_feed_serial(line + "\n{\"cmd\":\"pan\",\"angle\":30}\n");
+  proto.loop();
+  CHECK(proto.pan() == 30);                // next line works
+  CHECK(proto.speed() == 0);               // overflowed line never ran
+  CHECK(proto.seq() == 1);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"overflow\"}"));
+}
+
+TEST(serial_overflow_spanning_chunks_is_discarded) {
+  resetProto();
+  std::string line = paddedDriveLine(400);
+  // Deliver the long line in two chunks, as byte-by-byte serial would.
+  host_feed_serial(line.substr(0, 200));
+  proto.loop();
+  CHECK(proto.seq() == 0);
+  host_feed_serial(line.substr(200) + "\n");
+  proto.loop();
+  CHECK(proto.seq() == 0);
+  CHECK(proto.speed() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"overflow\"}"));
+}
+
+TEST(serial_max_length_line_still_works) {
+  resetProto();
+  std::string line = paddedDriveLine(255);  // exactly the buffer capacity
+  host_feed_serial(line + "\n");
+  proto.loop();
+  CHECK(proto.speed() == 50);
+  CHECK(proto.seq() == 1);
+  CHECK(!capturedContains("\"code\":\"overflow\""));
+}
+
+TEST(serial_max_length_line_with_crlf_still_works) {
+  resetProto();
+  std::string line = paddedDriveLine(255);  // 255 content bytes + CRLF
+  host_feed_serial(line + "\r\n");
+  proto.loop();
+  CHECK(proto.speed() == 50);
+  CHECK(proto.seq() == 1);
+  CHECK(!capturedContains("\"code\":\"overflow\""));
+}
+
+TEST(serial_256_byte_line_overflows) {
+  resetProto();
+  std::string line = paddedDriveLine(256);  // one byte past capacity
+  host_feed_serial(line + "\n");
+  proto.loop();
+  CHECK(proto.seq() == 0);
+  CHECK(proto.speed() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"overflow\"}"));
+}
+
+TEST(serial_injected_overlong_line_reports_overflow) {
+  resetProto();
+  std::string line = paddedDriveLine(300);
+  proto.injectLine(line.c_str());
+  CHECK(proto.seq() == 0);
+  CHECK(proto.speed() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"overflow\"}"));
+}

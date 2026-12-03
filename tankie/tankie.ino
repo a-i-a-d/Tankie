@@ -370,25 +370,38 @@ static void wsApplyTilt(int angle) {
   lastCommandMs = millis();
 }
 
-// Maximum size of a single WebSocket command frame we accept.
-// Matches the serial line buffer (tankie/serialproto.cpp, lineBuf_[128]).
-// Longer frames are truncated before parsing; a truncated command fails
-// JSON parsing and is rejected (no unbounded stack use, no OOB writes).
-static const size_t WS_MSG_MAX = 256;   // issue #56: matches the serial lineBuf_[256] (a full-cap set_wifi line is ~217 B)
+// Maximum size of a single WebSocket command message we accept (bytes).
+// Matches the serial line buffer (tankie/serialproto.h, lineBuf_[256]; the
+// NUL-terminated copy below needs WS_MSG_MAX + 1 bytes). Longer messages are
+// REJECTED, not truncated: a cut-off command can still parse (e.g. a
+// set_wifi missing its trailing ip/gateway), so it must never be run (#158).
+// Also bounds stack use and avoids OOB writes.
+static const size_t WS_MSG_MAX = 256;   // issue #56: a full-cap set_wifi line is ~217 B
 
 void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
   AwsFrameInfo *info = (AwsFrameInfo*)arg;
+  // Only a complete, single-frame text message is parsed: final frame,
+  // starting at index 0, and the frame carries the whole message (len ==
+  // info->len). Fragmented or partial messages are ignored (no reassembly).
   if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) {
     if (data != NULL) {
+      // Reject over-long messages before parsing anything (issue #158).
+      // The WS path has no error reply today (see the Serial.println logs
+      // below), so log and drop.
+      if (len > WS_MSG_MAX || info->len > WS_MSG_MAX) {
+        Serial.print("Ignoring websocket message longer than ");
+        Serial.print((unsigned long)WS_MSG_MAX);
+        Serial.println(" bytes");
+        return;
+      }
       // Copy the frame into a bounded, NUL-terminated buffer and parse
       // THAT (issue #34). ESPAsyncWebSocket hands us a pointer into the
       // TCP receive pbuf with no NUL-terminator guarantee - it even
       // restores data[datalen] after the handler returns - so we must
       // not write past `len` and must not read `data` as a C string.
-      size_t n = (len < WS_MSG_MAX) ? len : WS_MSG_MAX;
       char buf[WS_MSG_MAX + 1];
-      memcpy(buf, data, n);
-      buf[n] = '\0';
+      memcpy(buf, data, len);
+      buf[len] = '\0';
       const char* msg = buf;
       Serial.print("Data received: ");
       Serial.println(msg);

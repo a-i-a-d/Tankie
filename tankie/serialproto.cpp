@@ -42,6 +42,7 @@ SerialProto::SerialProto(TankDrive* tank, Servo* panServo, Servo* tiltServo,
   R2_         = R2;
 
   lineLen_ = 0;
+  lineOverflow_ = false;
   seq_ = 0;
   watchdogFired_ = false;
   rebootPending_ = false;
@@ -62,6 +63,7 @@ SerialProto::SerialProto(TankDrive* tank, Servo* panServo, Servo* tiltServo,
 
 void SerialProto::begin() {
   lineLen_ = 0;
+  lineOverflow_ = false;
   seq_ = 0;
   watchdogFired_ = false;
   rebootPending_ = false;
@@ -119,7 +121,13 @@ void SerialProto::readSerial() {
     if (c < 0) break;
     char ch = (char)c;
     if (ch == '\n') {
-      if (lineLen_ > 0) {
+      if (lineOverflow_) {
+        // issue #158: the line did not fit lineBuf_. Its head is missing,
+        // so it must not run. Drop it and tell the Pi.
+        lineOverflow_ = false;
+        lineLen_ = 0;
+        emitError("overflow", NULL);
+      } else if (lineLen_ > 0) {
         lineBuf_[lineLen_] = '\0';
         // Trim a trailing '\r' (CRLF tolerance).
         size_t n = lineLen_;
@@ -130,11 +138,14 @@ void SerialProto::readSerial() {
         handleLine(lineBuf_, n);
         lineLen_ = 0;
       }
-    } else {
-      // Ignore anything that would overflow the buffer (defensive).
-      if (lineLen_ < sizeof(lineBuf_) - 1) {
-        lineBuf_[lineLen_++] = ch;
-      }
+    } else if (lineOverflow_) {
+      // Already overflowed: discard until the newline.
+    } else if (lineLen_ < sizeof(lineBuf_) - 1) {
+      lineBuf_[lineLen_++] = ch;
+    } else if (ch != '\r') {
+      // The 256th byte or later: a '\r' is not counted, so a 255-byte line
+      // with CRLF endings still fits (the '\r' is trimmed at dispatch).
+      lineOverflow_ = true;
     }
   }
 }
@@ -143,7 +154,9 @@ void SerialProto::injectLine(const char* line) {
   if (!line) return;
   size_t n = strlen(line);
   if (n > 0 && line[n - 1] == '\r') n--;
-  if (n > 0 && n < sizeof(lineBuf_)) {
+  if (n >= sizeof(lineBuf_)) {
+    emitError("overflow", NULL);   // issue #158: same rule as readSerial()
+  } else if (n > 0) {
     memcpy(lineBuf_, line, n);
     lineBuf_[n] = '\0';
     handleLine(lineBuf_, n);
@@ -606,9 +619,15 @@ void SerialProto::emitAck() {
 
 void SerialProto::emitError(const char* code, const char* field) {
   char buf[96];
-  snprintf(buf, sizeof(buf),
-                "{\"type\":\"error\",\"seq\":%lu,\"code\":\"%s\",\"field\":\"%s\"}",
-                seq_, code, field);
+  if (field) {
+    snprintf(buf, sizeof(buf),
+                  "{\"type\":\"error\",\"seq\":%lu,\"code\":\"%s\",\"field\":\"%s\"}",
+                  seq_, code, field);
+  } else {
+    snprintf(buf, sizeof(buf),
+                  "{\"type\":\"error\",\"seq\":%lu,\"code\":\"%s\"}",
+                  seq_, code);
+  }
   emit(buf);
 }
 

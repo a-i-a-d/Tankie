@@ -414,3 +414,30 @@ TEST(ws_issue159_trailing_backslash_absent_key_no_oob) {
   assertNoMovement();
   CHECK(Serial.captured().find("drive: missing speed/steer") != std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #158 — an over-long WebSocket message is rejected, not truncated.
+// The head of this message is a valid pan command; truncating it would
+// have moved the servo.
+// ---------------------------------------------------------------------------
+TEST(ws_overlong_message_rejected_not_executed) {
+  resetWs();
+  std::string msg = "{\"cmd\":\"pan\",\"angle\":45,\"pad\":\"";
+  msg += std::string(300, 'x');
+  msg += "\"}";
+  CHECK(msg.size() > 256);
+  sendWsText(msg.c_str());
+  assertNoMovement();
+  CHECK(Serial.captured().find("longer than") != std::string::npos);
+}
+
+TEST(ws_max_length_message_still_parsed) {
+  resetWs();
+  // Exactly WS_MSG_MAX (256) bytes: accepted and executed.
+  std::string msg = "{\"cmd\":\"pan\",\"angle\":45,\"pad\":\"";
+  msg += std::string(256 - msg.size() - 2, 'x');
+  msg += "\"}";
+  CHECK(msg.size() == 256);
+  sendWsText(msg.c_str());
+  CHECK_EQ_INT(currentPan, 45);
+}
