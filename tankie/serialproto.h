@@ -87,6 +87,16 @@ public:
   // duplicating a second strstr-based extractor.
   static const char* findTopLevelKey(const char* json, const char* key);
 
+  // Result of reading an integer field (issue #159):
+  //   JSON_INT_ABSENT  - the key is not a top-level member (or has no value)
+  //   JSON_INT_OK      - the key is present and its value is an int in range
+  //   JSON_INT_INVALID - the key is present but the value is not a number,
+  //                      or is outside the int range (never wrapped)
+  // Callers reject INVALID like an out-of-range value; ABSENT keeps the
+  // documented per-command behaviour (e.g. a partial drive).
+  enum JsonIntStatus { JSON_INT_ABSENT = 0, JSON_INT_OK = 1, JSON_INT_INVALID = 2 };
+  static JsonIntStatus jsonIntField(const char* json, const char* key, int* out);
+
 private:
   // Line reader state
   char   lineBuf_[256];   // issue #56: a full-cap set_wifi line (64-char ssid+pass) is ~217 B
@@ -156,7 +166,6 @@ private:
   // Minimal JSON field extractors (no external dependency).
   static bool jsonGetString(const char* json, const char* key,
                             char* out, size_t outSize);
-  static bool jsonGetInt(const char* json, const char* key, int* out);
   static bool jsonGetBool(const char* json, const char* key, bool* out);
 };
 

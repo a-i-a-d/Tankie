@@ -9,7 +9,7 @@
 //     Serial and accumulates them into lineBuf_. No delay() calls. The
 //     sweep (issue #31) is stepped from loop() the same way.
 //   * JSON parsing is a small, self-contained field extractor (no
-//     ArduinoJson dependency) — see jsonGetString/jsonGetInt below.
+//     ArduinoJson dependency) — see jsonGetString/jsonIntField below.
 //   * All emission goes through emit() which appends a newline, so every
 //     message is a complete NDJSON line.
 
@@ -151,40 +151,41 @@ void SerialProto::handleLine(const char* line, size_t len) {
 
   if (strcmp(cmd, "drive") == 0) {
     int speed = 0, steer = 0;
-    bool hasSpeed = jsonGetInt(line, "speed", &speed);
-    bool hasSteer = jsonGetInt(line, "steer", &steer);
-    if (!hasSpeed && !hasSteer) {
+    JsonIntStatus sp = jsonIntField(line, "speed", &speed);
+    JsonIntStatus st = jsonIntField(line, "steer", &steer);
+    // Issue #159: a present but invalid/overflowing value is rejected like an
+    // out-of-range one (the command does not run). Only a truly absent key
+    // keeps the partial-drive behaviour (missing axis = 0).
+    if (sp == JSON_INT_INVALID) { emitError("range", "speed"); return; }
+    if (st == JSON_INT_INVALID) { emitError("range", "steer"); return; }
+    if (sp == JSON_INT_ABSENT && st == JSON_INT_ABSENT) {
       emitError("missing", "speed");
       return;
     }
     handleDrive(speed, steer);
   } else if (strcmp(cmd, "pan") == 0) {
     int angle = 0;
-    if (!jsonGetInt(line, "angle", &angle)) {
-      emitError("missing", "angle");
-      return;
-    }
+    JsonIntStatus s = jsonIntField(line, "angle", &angle);
+    if (s == JSON_INT_INVALID) { emitError("range", "angle"); return; }
+    if (s == JSON_INT_ABSENT) { emitError("missing", "angle"); return; }
     handlePan(angle);
   } else if (strcmp(cmd, "tilt") == 0) {
     int angle = 0;
-    if (!jsonGetInt(line, "angle", &angle)) {
-      emitError("missing", "angle");
-      return;
-    }
+    JsonIntStatus s = jsonIntField(line, "angle", &angle);
+    if (s == JSON_INT_INVALID) { emitError("range", "angle"); return; }
+    if (s == JSON_INT_ABSENT) { emitError("missing", "angle"); return; }
     handleTilt(angle);
   } else if (strcmp(cmd, "pan-rel") == 0) {
     int delta = 0;
-    if (!jsonGetInt(line, "delta", &delta)) {
-      emitError("missing", "delta");
-      return;
-    }
+    JsonIntStatus s = jsonIntField(line, "delta", &delta);
+    if (s == JSON_INT_INVALID) { emitError("range", "delta"); return; }
+    if (s == JSON_INT_ABSENT) { emitError("missing", "delta"); return; }
     handlePanRel(delta);
   } else if (strcmp(cmd, "tilt-rel") == 0) {
     int delta = 0;
-    if (!jsonGetInt(line, "delta", &delta)) {
-      emitError("missing", "delta");
-      return;
-    }
+    JsonIntStatus s = jsonIntField(line, "delta", &delta);
+    if (s == JSON_INT_INVALID) { emitError("range", "delta"); return; }
+    if (s == JSON_INT_ABSENT) { emitError("missing", "delta"); return; }
     handleTiltRel(delta);
   } else if (strcmp(cmd, "center") == 0) {
     handleCenter();
@@ -195,9 +196,13 @@ void SerialProto::handleLine(const char* line, size_t len) {
       return;
     }
     int from = 0, to = 0, steps = 0;
-    if (!jsonGetInt(line, "from", &from)) { emitError("missing", "from"); return; }
-    if (!jsonGetInt(line, "to", &to))     { emitError("missing", "to");   return; }
-    if (!jsonGetInt(line, "steps", &steps)) { emitError("missing", "steps"); return; }
+    const char* names[3] = {"from", "to", "steps"};
+    int* vals[3] = {&from, &to, &steps};
+    for (int i = 0; i < 3; i++) {
+      JsonIntStatus s = jsonIntField(line, names[i], vals[i]);
+      if (s == JSON_INT_INVALID) { emitError("range", names[i]); return; }
+      if (s == JSON_INT_ABSENT) { emitError("missing", names[i]); return; }
+    }
     if (steps < SERIAL_SWEEP_MIN_STEPS || steps > SERIAL_SWEEP_MAX_STEPS) {
       emitError("range", "steps");
       return;
@@ -394,7 +399,8 @@ void SerialProto::handleSetStream(const char* line) {
   char path[48] = "";
   int port = 0;
   bool hasIp = jsonGetString(line, "ip", ip, sizeof(ip));
-  bool hasPort = jsonGetInt(line, "port", &port);
+  JsonIntStatus portSt = jsonIntField(line, "port", &port);
+  bool hasPort = (portSt != JSON_INT_ABSENT);
   bool hasPath = jsonGetString(line, "path", path, sizeof(path));
 
   if (!hasIp || !hasPort || !hasPath) {
@@ -405,7 +411,7 @@ void SerialProto::handleSetStream(const char* line) {
     emitError("range", "ip");
     return;
   }
-  if (port < 1 || port > 65535) {
+  if (portSt == JSON_INT_INVALID || port < 1 || port > 65535) {
     emitError("range", "port");
     return;
   }
@@ -637,11 +643,46 @@ void SerialProto::emitState() {
   emit(buf);
 }
 
+// Issue #159: write `src` as the body of a JSON string (no surrounding
+// quotes) into out[0..outSize-1], NUL-terminated. '"' and '\' are escaped,
+// other control characters (< 0x20) become \u00XX. Output never exceeds
+// outSize-1 bytes and an escape sequence is never split, so a truncated
+// value is still valid JSON. Returns the number of bytes written.
+static size_t jsonEscapeTo(char* out, size_t outSize, const char* src) {
+  if (!out || outSize == 0) return 0;
+  static const char kHex[] = "0123456789abcdef";
+  size_t o = 0;
+  for (const char* s = src; s && *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    char esc[6];
+    size_t n;
+    if (c == '"' || c == '\\') {
+      esc[0] = '\\'; esc[1] = (char)c; n = 2;
+    } else if (c < 0x20) {
+      esc[0] = '\\'; esc[1] = 'u'; esc[2] = '0'; esc[3] = '0';
+      esc[4] = kHex[c >> 4]; esc[5] = kHex[c & 0x0f]; n = 6;
+    } else {
+      esc[0] = (char)c; n = 1;
+    }
+    if (o + n > outSize - 1) break;   // no room: stop before a partial escape
+    memcpy(out + o, esc, n);
+    o += n;
+  }
+  out[o] = '\0';
+  return o;
+}
+
 void SerialProto::emitWifi(const char* ssid, const char* mode, const char* ip) {
-  char buf[160];
+  // Issue #159: the SSID is user-controlled (set_wifi / the joined network),
+  // so it is escaped. essid holds up to 199 bytes of escaped SSID; with the
+  // fixed parts (~43 B) and mode/ip (firmware-generated, <= 18 B) the line
+  // always fits buf.
+  char essid[200];
+  jsonEscapeTo(essid, sizeof(essid), ssid ? ssid : "");
+  char buf[288];
   snprintf(buf, sizeof(buf),
            "{\"type\":\"wifi\",\"ssid\":\"%s\",\"mode\":\"%s\",\"ip\":\"%s\"}",
-           ssid ? ssid : "", mode ? mode : "sta", ip ? ip : "0.0.0.0");
+           essid, mode ? mode : "sta", ip ? ip : "0.0.0.0");
   emit(buf);
 }
 
@@ -681,7 +722,14 @@ static const char* jsonFindKey(const char* json, const char* key) {
     const char* start = p + 1;
     const char* q = start;
     while (*q) {
-      if (*q == '\\') { q += 2; continue; }
+      // Issue #159: a backslash escapes the next byte. If it is the last
+      // byte of the line there is no escaped byte (q[1] is the NUL), so the
+      // string is unterminated - stop instead of stepping past the NUL.
+      if (*q == '\\') {
+        if (q[1] == '\0') break;
+        q += 2;
+        continue;
+      }
       if (*q == '"') break;
       q++;
     }
@@ -754,24 +802,35 @@ bool SerialProto::jsonGetBool(const char* json, const char* key, bool* out) {
   return false;   // not a boolean literal
 }
 
-// Find "key" and parse the following integer value into *out.
-bool SerialProto::jsonGetInt(const char* json, const char* key, int* out) {
-  if (!json || !key || !out) return false;
+// Find "key" and parse the following integer value into *out (issue #159).
+// Returns JSON_INT_ABSENT when the key is not a member, JSON_INT_INVALID when
+// the key is present but its value is not a number or is outside the int
+// range, and JSON_INT_OK otherwise. *out is only written on JSON_INT_OK.
+SerialProto::JsonIntStatus SerialProto::jsonIntField(const char* json,
+                                                     const char* key, int* out) {
+  if (!json || !key || !out) return JSON_INT_ABSENT;
 
   const char* k = jsonFindKey(json, key);
-  if (!k) return false;
+  if (!k) return JSON_INT_ABSENT;
   const char* p = jsonValueStart(k, strlen(key));
-  if (!p) return false;
+  if (!p) return JSON_INT_ABSENT;
 
   bool neg = false;
   if (*p == '-') { neg = true; p++; }
   else if (*p == '+') { p++; }
-  if (*p < '0' || *p > '9') return false;
-  long v = 0;
+  if (*p < '0' || *p > '9') return JSON_INT_INVALID;   // not a number
+  // Accumulate the magnitude without overflow. The limit is the int range
+  // (INT_MAX, or |INT_MIN| for a negative value), so the result is identical
+  // on the 32-bit-long ESP8266 and on 64-bit-long hosts.
+  const unsigned long limit = neg ? 2147483648UL : 2147483647UL;
+  unsigned long mag = 0;
   while (*p >= '0' && *p <= '9') {
-    v = v * 10 + (*p - '0');
+    unsigned long d = (unsigned long)(*p - '0');
+    if (mag > (limit - d) / 10) return JSON_INT_INVALID;   // out of int range
+    mag = mag * 10 + d;
     p++;
   }
-  *out = neg ? -(int)v : (int)v;
-  return true;
+  if (neg) *out = (mag == 2147483648UL) ? (-2147483647 - 1) : -(int)mag;
+  else     *out = (int)mag;
+  return JSON_INT_OK;
 }

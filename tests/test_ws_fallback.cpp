@@ -344,3 +344,73 @@ TEST(ws_issue110_existing_valid_lines_parse_identically) {
   sendWsText("{\"cmd\":\"stop\"}");
   CHECK_EQ_INT(currentSpeed, 0);
 }
+
+// ===========================================================================
+// Issue #159 — integer overflow and trailing backslash on the /ws path
+// ===========================================================================
+
+TEST(ws_issue159_overflowing_speed_is_rejected_not_wrapped) {
+  // 4294967551 wraps to 255 on a 32-bit long (ESP8266). A present but
+  // out-of-int-range value rejects the command: no motor movement at all.
+  resetWs();
+  sendWsText("{\"cmd\":\"drive\",\"speed\":4294967551}");
+  assertNoMovement();
+  CHECK(Serial.captured().find("drive: speed/steer is not a valid integer") != std::string::npos);
+}
+
+TEST(ws_issue159_huge_speed_with_valid_steer_is_rejected) {
+  // Before: speed silently 0 (turn on the spot). Now: the whole command is
+  // rejected, so the valid steer is not applied either.
+  resetWs();
+  sendWsText("{\"cmd\":\"drive\",\"speed\":99999999999999999999,\"steer\":10}");
+  assertNoMovement();
+  CHECK(Serial.captured().find("drive: speed/steer is not a valid integer") != std::string::npos);
+  // 2^64+10 wraps to 10 on a 64-bit long: must be rejected, not driven at 10.
+  resetWs();
+  sendWsText("{\"cmd\":\"drive\",\"speed\":18446744073709551626,\"steer\":10}");
+  assertNoMovement();
+}
+
+TEST(ws_issue159_huge_negative_steer_is_rejected_not_wrapped) {
+  resetWs();
+  sendWsText("{\"cmd\":\"drive\",\"speed\":50,\"steer\":-4294967551}");
+  assertNoMovement();
+  CHECK(Serial.captured().find("drive: speed/steer is not a valid integer") != std::string::npos);
+}
+
+TEST(ws_issue159_non_numeric_speed_is_rejected) {
+  resetWs();
+  sendWsText("{\"cmd\":\"drive\",\"speed\":\"50\",\"steer\":0}");
+  assertNoMovement();
+}
+
+TEST(ws_issue159_overflowing_angle_is_rejected_not_wrapped) {
+  resetWs();
+  sendWsText("{\"cmd\":\"pan\",\"angle\":4294967551}");
+  CHECK_EQ_INT(currentPan, 90);
+  CHECK(Serial.captured().find("pan: angle is not a valid integer") != std::string::npos);
+  resetWs();
+  sendWsText("{\"cmd\":\"tilt\",\"angle\":99999999999999999999}");
+  CHECK_EQ_INT(currentTilt, 90);
+  CHECK(Serial.captured().find("tilt: angle is not a valid integer") != std::string::npos);
+}
+
+TEST(ws_issue159_absent_steer_keeps_partial_drive_behaviour) {
+  // Documented partial drive: an absent axis is 0.
+  resetWs();
+  sendWsText("{\"cmd\":\"drive\",\"speed\":40}");
+  CHECK_EQ_INT(currentSpeed, 40);
+  CHECK_EQ_INT(currentSteer, 0);
+}
+
+TEST(ws_issue159_trailing_backslash_absent_key_no_oob) {
+  // The frame ends inside a string value with a backslash, and the handler
+  // looks up "speed" and "steer" (both absent), so the scan runs through the
+  // backslash. The handler copies the frame into its own NUL-terminated
+  // buffer, so this checks behaviour (missing -> no movement), not an
+  // allocation boundary.
+  resetWs();
+  sendWsText("{\"cmd\":\"drive\",\"note\":\"abc\\");
+  assertNoMovement();
+  CHECK(Serial.captured().find("drive: missing speed/steer") != std::string::npos);
+}

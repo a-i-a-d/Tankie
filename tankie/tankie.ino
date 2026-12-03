@@ -281,6 +281,9 @@ void notFound(AsyncWebServerRequest *request) {
 //   {"cmd":"tilt","angle":N}
 //   {"cmd":"stop"}
 // Non-JSON / unknown messages are logged and ignored (coexistence rule).
+// Issue #159: a partial drive (only speed or only steer) sets the missing
+// axis to 0 (unchanged behaviour, documented in docs/serial-protocol.md).
+// A present but non-integer or out-of-int-range value rejects the command.
 // ---------------------------------------------------------------------------
 
 // Minimal JSON field extractors for the /ws fallback (dependency-free).
@@ -288,8 +291,9 @@ void notFound(AsyncWebServerRequest *request) {
 // Issue #110: the key is now located with SerialProto::findTopLevelKey() -
 // the SAME string-aware, left-to-right key locator the serial NDJSON link
 // uses (tankie/serialproto.cpp) - so a key name appearing inside a quoted
-// string value is never mistaken for the field. Only the value parsing
-// (integer / string) is local to this handler.
+// string value is never mistaken for the field. Integer values are parsed by
+// SerialProto::jsonIntField() (issue #159, shared with the serial link); only
+// the string value parsing is local to this handler.
 static const char* wsJsonKey(const char* json, const char* key) {
   const char* k = SerialProto::findTopLevelKey(json, key);
   if (!k) return nullptr;
@@ -300,21 +304,6 @@ static const char* wsJsonKey(const char* json, const char* key) {
   p++;
   while (*p == ' ' || *p == '\t') p++;
   return p;
-}
-
-// Find "key" and parse the following integer value.
-static bool wsJsonGetInt(const char* json, const char* key, int* out) {
-  if (!json || !key || !out) return false;
-  const char* p = wsJsonKey(json, key);
-  if (!p) return false;
-  bool neg = false;
-  if (*p == '-') { neg = true; p++; }
-  else if (*p == '+') { p++; }
-  if (*p < '0' || *p > '9') return false;
-  long v = 0;
-  while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); p++; }
-  *out = neg ? -(int)v : (int)v;
-  return true;
 }
 
 // Find "key" and copy the following string value (for the "cmd" dispatch).
@@ -398,9 +387,13 @@ void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
 
       if (strcmp(cmd, "drive") == 0) {
         int speed = 0, steer = 0;
-        bool hasSpeed = wsJsonGetInt(msg, "speed", &speed);
-        bool hasSteer = wsJsonGetInt(msg, "steer", &steer);
-        if (!hasSpeed && !hasSteer) {
+        SerialProto::JsonIntStatus sp = SerialProto::jsonIntField(msg, "speed", &speed);
+        SerialProto::JsonIntStatus st = SerialProto::jsonIntField(msg, "steer", &steer);
+        if (sp == SerialProto::JSON_INT_INVALID || st == SerialProto::JSON_INT_INVALID) {
+          Serial.println("drive: speed/steer is not a valid integer");
+          return;
+        }
+        if (sp == SerialProto::JSON_INT_ABSENT && st == SerialProto::JSON_INT_ABSENT) {
           Serial.println("drive: missing speed/steer");
           return;
         }
@@ -411,7 +404,12 @@ void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
         wsApplyDrive(speed, steer);
       } else if (strcmp(cmd, "pan") == 0) {
         int angle = 0;
-        if (!wsJsonGetInt(msg, "angle", &angle)) {
+        SerialProto::JsonIntStatus s = SerialProto::jsonIntField(msg, "angle", &angle);
+        if (s == SerialProto::JSON_INT_INVALID) {
+          Serial.println("pan: angle is not a valid integer");
+          return;
+        }
+        if (s == SerialProto::JSON_INT_ABSENT) {
           Serial.println("pan: missing angle");
           return;
         }
@@ -422,7 +420,12 @@ void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
         wsApplyPan(angle);
       } else if (strcmp(cmd, "tilt") == 0) {
         int angle = 0;
-        if (!wsJsonGetInt(msg, "angle", &angle)) {
+        SerialProto::JsonIntStatus s = SerialProto::jsonIntField(msg, "angle", &angle);
+        if (s == SerialProto::JSON_INT_INVALID) {
+          Serial.println("tilt: angle is not a valid integer");
+          return;
+        }
+        if (s == SerialProto::JSON_INT_ABSENT) {
           Serial.println("tilt: missing angle");
           return;
         }
