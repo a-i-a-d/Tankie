@@ -343,7 +343,7 @@ def test_chat_attaches_images_to_last_user_message():
     parts = user["content"]
     assert isinstance(parts, list)
     assert parts[0] == {"type": "text", "text": "what do you see?"}
-    assert parts[1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
+    assert parts[1] == {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}
 
 
 # --- issue #100: chat() uses vlm_chat_s, not chat_s ---

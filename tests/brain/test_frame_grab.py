@@ -736,3 +736,61 @@ def test_frozen_source_read_sequence_goes_empty():
         assert grab.read_sequence(4) == []
     finally:
         grab.stop()
+
+
+# ---------------------------------------------------------------------------
+# issue #164 -- the frozen-frame fingerprint is a small subsampled copy
+# ---------------------------------------------------------------------------
+
+def test_fingerprint_identical_frames_match_and_changes_differ():
+    from brain.frame_grab import _fingerprint
+
+    a = make_frame(5)
+    assert _fingerprint(a) == _fingerprint(a.copy())  # a repeat is detected
+    assert _fingerprint(a) != _fingerprint(make_frame(6))  # a change is not
+
+
+def test_fingerprint_is_small_for_a_large_frame():
+    """The fingerprint copies only the sampled pixels, not the whole frame."""
+    from brain.frame_grab import _fingerprint
+
+    big = np.zeros((480, 640, 3), dtype=np.uint8)
+    fp = _fingerprint(big)
+    assert fp is not None
+    assert len(fp[1]) < big.nbytes // 100  # ~3.6 KB vs ~920 KB
+
+
+def test_fingerprint_handles_encoded_blob_and_none_safely():
+    from brain.frame_grab import _fingerprint
+
+    assert _fingerprint(b"abc") == b"abc"  # encoded blob: bytes(frame)
+    assert _fingerprint(b"abc") != _fingerprint(b"abd")
+    assert _fingerprint(None) is None  # never raises
+
+
+def test_frozen_stream_detected_with_subsampled_fingerprint():
+    """Same as the #109 acceptance test, on a large frame (the real case)."""
+    big = np.zeros((480, 640, 3), dtype=np.uint8)
+    src = FrozenSource(big)
+    grab = FrameGrab(src, interval_s=0.01, stale_after_s=0.2)
+    grab.start()
+    try:
+        assert wait_for_frame(grab) is not None
+        time.sleep(0.3)
+        assert grab.read_latest() is None  # frozen -> stale
+    finally:
+        grab.stop()
+
+
+def test_fingerprint_is_a_copy_not_a_view():
+    """#164: mutating the frame in place after fingerprinting must not change
+    the stored fingerprint (the buffer may be reused by the source)."""
+    from brain.frame_grab import _fingerprint
+
+    a = make_frame(7)
+    fp = _fingerprint(a)
+    before = _fingerprint(a.copy())
+    assert fp == before
+    a[:] = 0  # the source reuses its buffer
+    assert fp == before  # the stored fingerprint is unchanged
+    assert _fingerprint(a) != before  # a fresh fingerprint sees the change

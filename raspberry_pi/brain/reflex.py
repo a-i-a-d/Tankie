@@ -77,7 +77,8 @@ def frame_to_b64(frame: Any) -> Optional[str]:
                     return None
                 raw = buf.tobytes()
             except ImportError:
-                # No cv2: fall back to raw bytes (tests use this path).
+                # No cv2: fall back to raw bytes (tests use this path). These
+                # are NOT JPEG, so the image/jpeg label only holds with cv2.
                 raw = frame.tobytes() if hasattr(frame, "tobytes") else bytes(frame)
         return base64.b64encode(raw).decode("ascii")
     except Exception:
@@ -286,7 +287,9 @@ class ReflexController:
             cmd="drive", speed=0, steer=0, preempted=False, reason="idle"
         )
 
-    def to_bridge_cmd(self, result: ReflexResult, pending: Optional[Mapping[str, Any]]) -> dict:
+    def to_bridge_cmd(
+        self, result: ReflexResult, pending: Optional[Mapping[str, Any]]
+    ) -> Optional[dict]:
         """Translate a :class:`ReflexResult` into the bridge socket command.
 
         ``drive`` -> ``{"cmd":"drive","speed":...,"steer":...}`` (the values
@@ -297,13 +300,18 @@ class ReflexController:
         mirror. A stop and a passthrough are both ``drive`` here, so this is
         a pure passthrough of ``result`` — it never re-introduces a pending
         value the reflex overrode.
+
+        Returns ``None`` for a ``pan``/``tilt`` result whose pending angle is
+        missing, ``None`` or not an integer (issue #164): there is nothing to
+        apply, so the caller sends nothing (not a stop).
         """
-        if result.cmd == "pan":
-            angle = int(pending.get("pan", 90)) if isinstance(pending, Mapping) else 90
-            return {"cmd": "pan", "angle": angle}
-        if result.cmd == "tilt":
-            angle = int(pending.get("tilt", 90)) if isinstance(pending, Mapping) else 90
-            return {"cmd": "tilt", "angle": angle}
+        if result.cmd in ("pan", "tilt"):
+            angle = _angle(pending, result.cmd)
+            if angle is None:
+                # schemas.Action: pan/tilt None = "leave as is" -> nothing to
+                # send. The caller must not treat this as a stop.
+                return None
+            return {"cmd": result.cmd, "angle": angle}
         return {"cmd": "drive", "speed": int(result.speed), "steer": int(result.steer)}
 
     @staticmethod
@@ -432,8 +440,7 @@ class ReflexLoop:
 
     def _tick(self) -> None:
         frame = self._grabber.read_latest()
-        img_b64 = frame_to_b64(frame)
-        if img_b64 is None:
+        if frame is None:
             self._send_idle()  # invariant 4: no frame => stop
             return
 
@@ -442,7 +449,13 @@ class ReflexLoop:
         # detector must not block the VLM path — the pending action passes
         # through. When enabled, a detect() failure is still a hard stop
         # (invariant 4: perception dead => stop).
+        # The JPEG is only needed by detect(), so it is encoded here, inside
+        # the enabled branch (issue #164): a disabled tick never encodes.
         if self._controller.enabled:
+            img_b64 = frame_to_b64(frame)
+            if img_b64 is None:
+                self._send_idle()  # invariant 4: unencodable frame => stop
+                return
             det = self._localai.detect(img_b64, min_confidence=self._min_confidence)
             if not isinstance(det, Mapping) or not det.get("ok"):
                 self._send_idle()  # invariant 4: server unreachable => stop
@@ -455,25 +468,54 @@ class ReflexLoop:
         # Image size: the detection payload carries it when the server
         # provides it; otherwise the controller's geometry is relative to
         # the frame the grabber produced. We pass the frame's own size when
-        # available (numpy shape), else 1x1 (which degenerates geometry to
-        # "nothing is close" — safe, and only reached if the server omits
-        # size metadata).
+        # available (numpy shape), else 1x1. The (1, 1) fallback is only
+        # reached when the frame has no .shape and avoidance is enabled. Then
+        # the geometry is taken against 1 px: almost every box is "close"
+        # (bottom edge > 0.7 px) and "out of lane" (lane = [0.35, 0.65] px),
+        # so a centred obstacle yields an arc-around (forward at arc_speed,
+        # steering away), not a front stop.
         img_w, img_h = _frame_size(frame)
         result = self._controller.decide(
             detections, img_w, img_h, pending
         )
         with self._lock:
             self._last_result = result
+        cmd = self._controller.to_bridge_cmd(result, pending)
         # #101: consume-once. A one-shot pan/tilt is applied once; clear the
         # pending slot so the reflex loop stops re-sending it every tick.
         # (drive is a *level* command — it stays until re-proposed or the
         # deliberation loop clears the slot when the task ends.)
+        # issue #164: a pan/tilt with no usable angle is consumed too (a
+        # one-shot no-op) so it cannot block the following ticks.
         if result.cmd in ("pan", "tilt"):
             self._consume_pending()
-        cmd = self._controller.to_bridge_cmd(result, pending)
+        if cmd is None:
+            return  # no usable angle: nothing to apply, no stop sent
         if not self._idle_keepalive and cmd == IDLE_CMD:
             return  # A4: quiet idle (human can take over)
         self._bridge.send(cmd)
+
+
+def _angle(pending: Optional[Mapping[str, Any]], key: str) -> Optional[int]:
+    """The pending pan/tilt angle as an int, or ``None`` if there is none.
+
+    ``None``, a value that is not an integer (``"abc"``, ``nan``, ``inf``) all
+    mean "no angle" (issue #164). Never raises.
+
+    Deliberate change (issue #164): a pan/tilt whose key is *missing* is also
+    "no angle". The old code defaulted to 90 here. Production always includes
+    the key (``Action.model_dump()`` emits ``pan``/``tilt``, possibly ``None``),
+    so the default only ever applied to hand-built dicts.
+    """
+    if not isinstance(pending, Mapping):
+        return None
+    value = pending.get(key)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _frame_size(frame: Any) -> tuple:
