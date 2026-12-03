@@ -76,10 +76,15 @@ function initWebSocket() {
 
 function onOpen(event) {
     console.log('Connection opened');
+    // Issue #148: a stick held through a reconnect must be re-sent by the next
+    // poll (the new socket has had no drive yet), so forget the last values.
+    lastSpeed = 0;
+    lastSteer = 0;
 }
 
 function onClose(event) {
     console.log('Connection closed');
+    stopDriveKeepAlive();
     setTimeout(initWebSocket, 2000);
 }
 
@@ -160,12 +165,61 @@ function onLoad(event) {
     updateStreamButton();
     var frame = document.getElementById('videoStream');
     if (frame) frame.onerror = onStreamError;
+    // Issue #148 fail-safe: a missed joystick release must not keep the tank
+    // driving (the firmware watchdog only backstops a dead connection).
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') forceStop();
+    });
+    window.addEventListener('blur', forceStop);
+    window.addEventListener('pagehide', forceStop);
 }
 
 var lastSpeed = 0;
 var lastSteer = 0;
 var lastPan = 0;
 var lastTilt = 0;
+
+// The firmware watchdog (COMMAND_TIMEOUT_MS = 5 s) stops the tank when no
+// drive arrives, and drive is otherwise sent only on stick changes (issue
+// #148). While the stick is off-centre the last drive is re-sent every
+// DRIVE_KEEPALIVE_MS; the timer stops on centre-return, socket close, or when
+// the watchdog clears the last values.
+const DRIVE_KEEPALIVE_MS = 300;
+var driveKeepAliveTimer = null;
+
+function startDriveKeepAlive() {
+    if (driveKeepAliveTimer !== null) return;   // never create a second timer
+    driveKeepAliveTimer = setInterval(resendDrive, DRIVE_KEEPALIVE_MS);
+}
+
+function stopDriveKeepAlive() {
+    if (driveKeepAliveTimer === null) return;
+    clearInterval(driveKeepAliveTimer);
+    driveKeepAliveTimer = null;
+}
+
+function resendDrive() {
+    if (lastSpeed == 0 && lastSteer == 0) {
+        stopDriveKeepAlive();   // released: never re-send a non-zero drive
+        return;
+    }
+    sendCommand({ "cmd": "drive", "speed": lastSpeed, "steer": lastSteer });
+}
+
+// Fail-safe (issue #148): stop the tank when the page is hidden, blurred or
+// closed, without relying on joy.js reporting the release. driveLatched stays
+// set until the stick is seen back at centre, so a stick that is still
+// deflected cannot restart driving.
+var driveLatched = false;
+function forceStop() {
+    stopDriveKeepAlive();
+    if (lastSpeed != 0 || lastSteer != 0) {
+        sendCommand({ "cmd": "stop" });
+    }
+    lastSpeed = 0;
+    lastSteer = 0;
+    driveLatched = true;
+}
 
 // Send a JSON command object over the WebSocket (guarded on readyState so
 // the 2 s reconnect window never throws).
@@ -197,6 +251,13 @@ function handleJoy1Data() {
     var currentSteer = parseInt(Joy1.GetX()*254/100);
     var currentSpeed = parseInt(Joy1.GetY()*254/100);
 
+    // Issue #148 fail-safe: after forceStop() ignore the stick until it has
+    // physically returned to centre, then clear the latch.
+    if (driveLatched) {
+        if (currentSpeed != 0 || currentSteer != 0) return;
+        driveLatched = false;
+    }
+
     if (currentSteer == lastSteer && currentSpeed == lastSpeed) return;
 
     console.log("Speed: ", currentSpeed, " Steer: ", currentSteer);
@@ -208,9 +269,11 @@ function handleJoy1Data() {
         // Stick returned to center after being active: explicit stop so the
         // ESP watchdog re-arms exactly as the serial path does.
         sendCommand({ "cmd": "stop" });
+        stopDriveKeepAlive();
     } else {
         // One combined drive object (the contract's drive shape).
         sendCommand({ "cmd": "drive", "speed": currentSpeed, "steer": currentSteer });
+        startDriveKeepAlive();
     }
     lastSpeed = currentSpeed;
     lastSteer = currentSteer;
