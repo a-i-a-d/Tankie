@@ -547,6 +547,11 @@ void SerialProto::stepSweep() {
 
 void SerialProto::checkWatchdog() {
   if (watchdogFired_) return;
+  // Issue #163: only a moving tank needs a link watchdog. While stopped
+  // (speed 0, steer 0) silence is normal idle, not a link failure, so no
+  // event. handleDrive() refreshes lastDriveCmdMs_ whenever the tank starts
+  // moving, so the timeout always counts from the last non-zero drive.
+  if (speed_ == 0 && steer_ == 0) return;
   if (millis() - lastDriveCmdMs_ > SERIAL_WATCHDOG_MS) {
     tank_->setSpeed(0);
     tank_->setSteer(0);

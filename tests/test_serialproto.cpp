@@ -273,6 +273,70 @@ TEST(stop_rearms_watchdog) {
   CHECK(!capturedContains("\"type\":\"watchdog\""));
 }
 
+// Number of {"type":"watchdog"} lines in the capture (issue #163).
+static int capturedWatchdogCount() {
+  const std::string& cap = Serial.captured();
+  const std::string needle = "{\"type\":\"watchdog\"}\n";
+  int n = 0;
+  for (size_t pos = cap.find(needle); pos != std::string::npos;
+       pos = cap.find(needle, pos + needle.size())) {
+    n++;
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #163 — no watchdog event while the tank is stopped
+// ---------------------------------------------------------------------------
+TEST(stop_then_silence_emits_no_watchdog) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":100,\"steer\":0}");
+  proto.injectLine("{\"cmd\":\"stop\"}");
+  Serial.clearCapture();
+  host_set_millis(SERIAL_WATCHDOG_MS * 3);   // well past the timeout
+  proto.loop();
+  CHECK(!proto.watchdogFired());
+  CHECK_EQ_INT(capturedWatchdogCount(), 0);
+}
+
+TEST(drive_zero_then_silence_emits_no_watchdog) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":100,\"steer\":50}");
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":0,\"steer\":0}");
+  Serial.clearCapture();
+  host_set_millis(SERIAL_WATCHDOG_MS * 3);
+  proto.loop();
+  CHECK(!proto.watchdogFired());
+  CHECK_EQ_INT(capturedWatchdogCount(), 0);
+}
+
+TEST(moving_then_silence_fires_watchdog_once) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":100,\"steer\":0}");
+  Serial.clearCapture();
+  host_set_millis(SERIAL_WATCHDOG_MS + 1);
+  proto.loop();
+  CHECK(proto.watchdogFired());
+  CHECK(proto.speed() == 0);
+  CHECK_EQ_INT(host_pwm[PWMA], 0);
+  CHECK_EQ_INT(capturedWatchdogCount(), 1);
+
+  // No repeat event on later loops while the link stays silent.
+  host_set_millis(SERIAL_WATCHDOG_MS * 4);
+  proto.loop();
+  proto.loop();
+  CHECK_EQ_INT(capturedWatchdogCount(), 1);
+}
+
+TEST(moving_on_steer_only_then_silence_fires_watchdog) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":0,\"steer\":80}");
+  host_set_millis(SERIAL_WATCHDOG_MS + 1);
+  proto.loop();
+  CHECK(proto.watchdogFired());
+  CHECK(proto.steer() == 0);
+}
+
 // ---------------------------------------------------------------------------
 // T7 — non-JSON garbage is ignored, link stays up
 // ---------------------------------------------------------------------------

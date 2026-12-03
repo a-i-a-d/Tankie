@@ -188,26 +188,28 @@ def main():
             check("error field==speed", err.get("field") == "speed", f"err={err}")
 
         # ------------------------------------------------------------------
-        # T6 — watchdog (no keep-alive for > SERIAL_WATCHDOG_MS)
+        # T6 — watchdog (issue #163: armed only while moving)
+        #   a non-zero drive followed by silence -> exactly one watchdog event
+        #   after stop (tank stopped) -> no watchdog event
+        # Motion at low speed: run with the wheels off the ground.
         # ------------------------------------------------------------------
-        print(f"T6: watchdog (wait {args.watchdog_ms + 500} ms)")
+        wd_wait = args.watchdog_ms / 1000.0 + 0.5
+        print(f"T6: watchdog (drive 10/0, silence {wd_wait:.1f} s)")
         p.flush()
-        # Wait past the watchdog window with no commands.
-        time.sleep(args.watchdog_ms / 1000.0 + 0.5)
-        # The ESP should have emitted a watchdog line (it is emitted once).
-        # Read whatever is buffered.
-        lines = p.read_lines(timeout=0.5)
+        p.send({"cmd": "drive", "speed": 10, "steer": 0})
+        # Read through the silence window; stop early once the event arrives.
+        lines = p.read_lines(timeout=wd_wait, want='"type":"watchdog"')
         verbose(f"buffered: {lines}")
         wd = next((m for m in lines if isinstance(m, dict) and m.get("type") == "watchdog"), None)
-        # The watchdog line may have been emitted during the sleep; if the
-        # buffer was flushed we may need to re-trigger. Try a drive + wait.
-        if wd is None:
-            p.send({"cmd": "drive", "speed": 10, "steer": 0})
-            time.sleep(args.watchdog_ms / 1000.0 + 0.5)
-            lines = p.read_lines(timeout=0.5)
-            verbose(f"re-trigger buffered: {lines}")
-            wd = next((m for m in lines if isinstance(m, dict) and m.get("type") == "watchdog"), None)
-        check("watchdog emitted", wd is not None, f"lines={lines}")
+        check("watchdog emitted after non-zero drive + silence", wd is not None, f"lines={lines}")
+
+        print(f"T6: no watchdog after stop (silence {wd_wait:.1f} s)")
+        p.flush()
+        p.send({"cmd": "stop"})
+        lines = p.read_lines(timeout=wd_wait)
+        verbose(f"after stop: {lines}")
+        wd = next((m for m in lines if isinstance(m, dict) and m.get("type") == "watchdog"), None)
+        check("no watchdog after stop + silence", wd is None, f"lines={lines}")
 
         # ------------------------------------------------------------------
         # T7 — non-JSON garbage is ignored, link stays up

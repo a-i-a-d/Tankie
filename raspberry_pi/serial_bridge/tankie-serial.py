@@ -15,7 +15,7 @@ Usage:
   tankie-serial.py sweep --axis pan --from 0 --to 180 [--steps 20]  (issue #31)
   tankie-serial.py stop
   tankie-serial.py state
-  tankie-serial.py watchdog-test
+  tankie-serial.py watchdog-test              # drop keep-alive; ESP watchdog fires only if moving (start a slow drive first)
   tankie-serial.py wifi --ssid tankie-lan --pass hunter2 [--ip 192.168.178.126 --gateway 192.168.178.1]   (issue #56)
   tankie-serial.py wifi --reset          # wipe stored WiFi config (issue #56)
   tankie-serial.py wifi                  # query current ssid/mode/ip (issue #56)
@@ -140,7 +140,7 @@ def main():
 
     sub.add_parser("stop", help="stop the motors")
     sub.add_parser("state", help="show the bridge state")
-    sub.add_parser("watchdog-test", help="disable keep-alive (ESP watchdog will fire)")
+    sub.add_parser("watchdog-test", help="drop keep-alive (no stop sent); ESP watchdog fires only if the last drive was non-zero")
 
     wf = sub.add_parser("wifi", help="configure/query WiFi over the serial link (issue #56)")
     wf.add_argument("--ssid", default=None, help="WiFi SSID (required unless --reset)")
