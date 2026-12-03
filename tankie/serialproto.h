@@ -55,7 +55,8 @@ public:
   // tank        - the drive controller (motors)
   // panServo    - pan servo (SG90)
   // tiltServo   - tilt servo (SG90)
-  // getBattery  - battery voltage reader (batt.cpp getBatVoltage)
+  // getBattery  - battery voltage reader; must NOT block. The sketch passes
+  //               batVoltageCached (batt.cpp, issue #142), not getBatVoltage
   // R1, R2      - the voltage-divider resistors passed to getBattery
   SerialProto(TankDrive* tank, Servo* panServo, Servo* tiltServo,
               float (*getBattery)(float R1, float R2), float R1, float R2);

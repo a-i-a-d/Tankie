@@ -18,3 +18,29 @@ float getBatVoltage(float R1, float R2)
   Tvoltage = Rvalue / (R2/(R1+R2));
   return(Tvoltage);
 }
+
+// ---------------------------------------------------------------------------
+// Cached reading (issue #142)
+//
+// getBatVoltage() blocks for ~10 ms (10 samples with delay(1)). It is only
+// refreshed by batUpdate(), which the sketch calls once in setup() and then
+// about once a second from loop(). Everything that reports the battery
+// (state messages) reads the cache instead of sampling the ADC.
+// ---------------------------------------------------------------------------
+static float batCachedV = 0.0f;
+static bool  batCachedValid = false;
+
+float batUpdate(float R1, float R2)
+{
+  batCachedV = getBatVoltage(R1, R2);
+  batCachedValid = true;
+  return batCachedV;
+}
+
+float batVoltageCached(float R1, float R2)
+{
+  // Sample on first access if nothing has been read yet, so a caller never
+  // gets an uninitialised or stale-zero value by accident.
+  if (!batCachedValid) return batUpdate(R1, R2);
+  return batCachedV;
+}

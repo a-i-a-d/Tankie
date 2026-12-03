@@ -10,4 +10,14 @@
 // byte-for-byte the code that used to live in tankie.ino.
 float getBatVoltage(float R1, float R2);
 
+// Cached reading for the state messages (issue #142). getBatVoltage() blocks
+// ~10 ms, so the sketch refreshes the cache about once a second with
+// batUpdate() and everything else calls batVoltageCached(), which never
+// samples the ADC once a value exists. batVoltageCached() has the same
+// signature as getBatVoltage() so it can be injected as SerialProto's reader.
+// The first call samples if the cache is still empty (R1/R2 of that call are
+// used; the sketch always passes the same divider).
+float batUpdate(float R1, float R2);        // sample now, store, return it
+float batVoltageCached(float R1, float R2); // last stored value (samples if none)
+
 #endif
