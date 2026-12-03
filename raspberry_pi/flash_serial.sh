@@ -65,10 +65,13 @@ command -v arduino-cli >/dev/null 2>&1 || die "arduino-cli not found in PATH"
 ESPTOOL="$(ls -d "${HOME}"/.arduino15/packages/esp8266/hardware/esp8266/*/tools/esptool/esptool.py 2>/dev/null | sort -V | tail -1 || true)"
 [ -n "${ESPTOOL}" ] && [ -f "${ESPTOOL}" ] || die "esptool.py not found — run: arduino-cli core install esp8266:esp8266"
 
-# --- 1. build (skip if the binary is newer than every sketch source) --------
+# --- 1. build (skip only if BOTH images exist and are newer than every source) --
+# The flash needs the data partition too (#162): a fresh firmware alone is not
+# enough to skip, or the flash dies later with "data partition missing".
 LATEST_SOURCE="$(ls -t "${SKETCH_DIR}"/*.ino "${SKETCH_DIR}"/*.h "${SKETCH_DIR}"/*.cpp "${SKETCH_DIR}"/data/* 2>/dev/null | head -1)"
-if [ -f "${BIN}" ] && [ -n "${LATEST_SOURCE}" ] && [ ! "${LATEST_SOURCE}" -nt "${BIN}" ]; then
-  log "reusing existing build ${BIN} (newer than sources)"
+if [ -f "${BIN}" ] && [ -f "${DATA_BIN}" ] && [ -n "${LATEST_SOURCE}" ] \
+   && [ ! "${LATEST_SOURCE}" -nt "${BIN}" ] && [ ! "${LATEST_SOURCE}" -nt "${DATA_BIN}" ]; then
+  log "reusing existing build ${BIN} + ${DATA_BIN} (newer than sources)"
 else
   bash "${BUILD_SH}"
   [ -f "${BIN}" ] || die "build did not produce ${BIN}"
