@@ -372,6 +372,82 @@ def test_http_hls_decodes_latest_segment():
         src.stop()
 
 
+# A realistic mediamtx *master* playlist (the cam_url is the master). Lines
+# are CRLF here to exercise the \r\n handling; the variant URI is relative.
+MEDIAMTX_MASTER_PLAYLIST = (
+    "#EXTM3U\r\n"
+    "#EXT-X-VERSION:3\r\n"
+    "#EXT-X-INDEPENDENT-SEGMENTS\r\n"
+    "\r\n"
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",AUTOSELECT=YES,'
+    'CHANNELS="1",URI="audio1_stream.m3u8"\r\n'
+    "#EXT-X-STREAM-INF:BANDWIDTH=312000,CODECS=\"avc1.64001f\",RESOLUTION=640x480,"
+    'FRAME-RATE=30.000,AUDIO="audio"\r\n'
+    "video1_stream.m3u8\r\n"
+    "#EXT-X-STREAM-INF:BANDWIDTH=1200000,CODECS=\"avc1.640028\",RESOLUTION=1280x720,"
+    'FRAME-RATE=30.000,AUDIO="audio"\r\n'
+    "video2_stream.m3u8\r\n"
+)
+
+
+def test_hls_first_variant_uri_parses_mediamtx_master():
+    from brain.frame_grab import _hls_first_variant_uri
+
+    # first variant (the tag's attribute list is not parsed, the next URI line is)
+    assert _hls_first_variant_uri(MEDIAMTX_MASTER_PLAYLIST) == "video1_stream.m3u8"
+    # LF line endings and a comment between tag and URI
+    lf = MEDIAMTX_MASTER_PLAYLIST.replace("\r\n", "\n").replace(
+        "video1_stream.m3u8", "# a comment\nvideo1_stream.m3u8"
+    )
+    assert _hls_first_variant_uri(lf) == "video1_stream.m3u8"
+    # a media playlist (no variant tag) -> None
+    assert _hls_first_variant_uri("#EXTM3U\n#EXTINF:1.0,\nseg0.ts\n") is None
+
+
+def test_http_hls_follows_mediamtx_master_to_variant():
+    import httpx
+
+    seg = _hls_bytes(7)
+    media = (
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
+        "#EXTINF:1.0,\nseg0.ts\n#EXTINF:1.0,\nseg1.ts\n"
+    )
+    requested: list[str] = []
+
+    def handler(request: httpx.Request):
+        path = request.url.path
+        requested.append(path)
+        if path.endswith("/index.m3u8"):
+            return httpx.Response(200, text=MEDIAMTX_MASTER_PLAYLIST)
+        if path.endswith("/video1_stream.m3u8"):
+            return httpx.Response(200, text=media)
+        if path.endswith(".ts"):
+            return httpx.Response(200, content=seg)
+        return httpx.Response(404)
+
+    src = HTTPHLSSource(
+        "http://hls.test/cam/index.m3u8",
+        poll_s=0.01,
+        timeout_s=1.0,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    try:
+        frame = None
+        for _ in range(200):
+            frame = src.read()
+            if frame is not None:
+                break
+            time.sleep(0.01)
+        assert frame is not None
+        ref = make_frame(7).astype("int16")
+        assert (abs(frame.astype("int16") - ref).max() <= 2)
+        # the master was resolved to the variant, then the segment was fetched
+        assert "/cam/video1_stream.m3u8" in requested
+        assert "/cam/seg1.ts" in requested
+    finally:
+        src.stop()
+
+
 def test_http_hls_unreachable_returns_none():
     import httpx
 
