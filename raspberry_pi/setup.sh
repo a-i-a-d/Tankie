@@ -384,10 +384,16 @@ fi
 # --reset-config). It is enabled, and started only when the bridge is active
 # and LocalAI answers (see setup-brain.sh).
 log "Installing the AI brain (issue #191) …"
+# The brain is optional: a failure (offline pip, missing wheel, full disk) warns
+# and the rest of setup.sh still runs. Step 9 reports the result.
+BRAIN_INSTALLED=0
 if [ ! -f "${BRAIN_SETUP}" ]; then
-  die "setup-brain.sh not found next to setup.sh: ${BRAIN_SETUP}"
+  warn "setup-brain.sh not found: ${BRAIN_SETUP} — AI brain not installed"
+elif bash "${BRAIN_SETUP}" "${BRAIN_SETUP_ARGS[@]}"; then
+  BRAIN_INSTALLED=1
+else
+  warn "AI brain install failed — re-run: sudo bash ${BRAIN_SETUP}"
 fi
-"${BRAIN_SETUP}" "${BRAIN_SETUP_ARGS[@]}"
 
 # --- 9. verify -------------------------------------------------------------
 log "Verifying installation..."
@@ -419,11 +425,12 @@ else
   warn "esp8266 core / mklittlefs not found — the LittleFS data partition build will be skipped until you run: arduino-cli core install esp8266:esp8266"
 fi
 
-# AI brain verify (issue #191)
-if [ -f "${TANKIE_BRAIN_UNIT}" ] && [ -f "${TANKIE_SER_DIR}/brain/__main__.py" ] && [ -x "${TANKIE_SER_DIR}/venv/bin/python" ]; then
+# AI brain verify (issue #191): reports "not installed" when the brain step
+# failed, even if some of its files are already on disk.
+if [ "${BRAIN_INSTALLED}" -eq 1 ] && [ -f "${TANKIE_BRAIN_UNIT}" ] && [ -f "${TANKIE_SER_DIR}/brain/__main__.py" ] && [ -x "${TANKIE_SER_DIR}/venv/bin/python" ]; then
   log "AI brain installed: ${TANKIE_BRAIN_UNIT} (package ${TANKIE_SER_DIR}/brain, venv ${TANKIE_SER_DIR}/venv)"
 else
-  warn "AI brain install incomplete — check ${TANKIE_BRAIN_UNIT}"
+  warn "AI brain NOT installed (or failed) — re-run: sudo bash ${BRAIN_SETUP}"
 fi
 
 # Serial bridge verify (issue #53)

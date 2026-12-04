@@ -8,7 +8,10 @@
 #      the old /opt/mediamtx location;
 #   2. the tankie-serial.service template only references system paths;
 #   3. the serial-bridge config uses installed system paths;
-#   4. the installers target the installed system locations.
+#   4. the installers target the installed system locations;
+#   5. mediamtx.service ExecStart matches the binary setup.sh installs;
+#   6. the AI brain unit/installer (#191): paths, package source, exec bits,
+#      and a dry run of setup-brain.sh against a temp DESTDIR.
 #
 # Fails (exit 1) on any violation.
 set -euo pipefail
@@ -125,15 +128,42 @@ ok "tankie-brain.service has the required directives and installed paths"
 
 # The installer must write the venv, package, config and unit at the paths
 # the unit refers to, and must never pip-install into the system Python (PEP 668).
-grep -q 'LIB_DIR="/usr/local/lib/tankie"' "${BRAIN_SETUP}" \
+grep -q 'LIB_DIR="${DESTDIR}/usr/local/lib/tankie"' "${BRAIN_SETUP}" \
   && grep -q 'VENV_DIR="${LIB_DIR}/venv"' "${BRAIN_SETUP}" \
-  || fail "setup-brain.sh must create the venv at /usr/local/lib/tankie/venv"
-grep -q 'PKG_DST="${LIB_DIR}/brain"' "${BRAIN_SETUP}" && grep -q 'LIB_DIR="/usr/local/lib/tankie"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must create the venv under /usr/local/lib/tankie/venv"
+grep -q 'PKG_DST="${LIB_DIR}/brain"' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must install the package to /usr/local/lib/tankie/brain"
-grep -q 'BRAIN_CONF="/etc/tankie/brain.yaml"' "${BRAIN_SETUP}" \
+grep -q 'BRAIN_CONF="${DESTDIR}/etc/tankie/brain.yaml"' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must handle /etc/tankie/brain.yaml"
-grep -q 'BRAIN_UNIT="/etc/systemd/system/tankie-brain.service"' "${BRAIN_SETUP}" \
+grep -q 'BRAIN_UNIT="${DESTDIR}/etc/systemd/system/tankie-brain.service"' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must install /etc/systemd/system/tankie-brain.service"
+
+# The package is the installer's own directory (#191 review): PKG_SRC pointing at
+# a subdirectory made every install die on the __main__.py guard.
+[ -f raspberry_pi/brain/__main__.py ] \
+  || fail "raspberry_pi/brain/__main__.py is missing (the brain package entry point)"
+grep -qx 'PKG_SRC="${SCRIPT_DIR}"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must set PKG_SRC=\"\${SCRIPT_DIR}\" (the package is its own directory)"
+ok "brain package has __main__.py and setup-brain.sh copies its own directory"
+
+# The installers are executed directly by setup.sh, so they must be executable
+# on disk and in the git index (a 100644 entry fails with exit 126 under set -e).
+for f in raspberry_pi/setup.sh raspberry_pi/serial_bridge/setup-serial.sh "${BRAIN_SETUP}"; do
+  [ -x "${f}" ] || fail "${f} must be executable (chmod +x)"
+done
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  for f in raspberry_pi/setup.sh raspberry_pi/serial_bridge/setup-serial.sh "${BRAIN_SETUP}"; do
+    mode="$(git ls-files -s -- "${f}" | awk '{print $1}')"
+    if [ -z "${mode}" ]; then
+      ok "${f} is not tracked yet: git index mode not checked"
+    elif [ "${mode}" != "100755" ]; then
+      fail "${f} is mode ${mode} in the git index; stage it executable: git update-index --chmod=+x ${f}"
+    fi
+  done
+else
+  ok "not a git checkout: git index mode check skipped"
+fi
+ok "installer scripts are executable on disk (and in the git index when tracked)"
 grep -q 'python3 -m venv' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must install deps into a venv (python3 -m venv)"
 if grep -E 'pip3? install' "${BRAIN_SETUP}" | grep -v -e 'VENV' -e '\${VENV_DIR}' | grep -q .; then
@@ -172,5 +202,9 @@ if grep -q 'cp .*brain\.yaml' "${setup_sh}"; then
   fail "setup.sh must not back up brain.yaml itself (setup-brain.sh does it once)"
 fi
 ok "setup.sh calls setup-brain.sh and forwards --reset-config"
+
+# Execute the brain installer against a temp DESTDIR (stubbed systemctl/curl/venv).
+bash tests/pi_brain_install_dryrun.sh || fail "AI brain installer dry run failed"
+ok "setup-brain.sh dry run (two runs, temp DESTDIR) passed"
 
 echo "[pi_install_check] all checks passed (issues #53, #191)"

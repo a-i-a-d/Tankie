@@ -26,15 +26,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 RUN_USER="${TANKIE_USER:-pi}"
-LIB_DIR="/usr/local/lib/tankie"
+# DESTDIR is a staging root for the dry-run test (tests/pi_brain_install_dryrun.sh).
+# Empty (the default) means the real system paths.
+DESTDIR="${DESTDIR:-}"
+LIB_DIR="${DESTDIR}/usr/local/lib/tankie"
 PKG_DST="${LIB_DIR}/brain"
 VENV_DIR="${LIB_DIR}/venv"
-BRAIN_CONF="/etc/tankie/brain.yaml"
-BRAIN_UNIT="/etc/systemd/system/tankie-brain.service"
+BRAIN_CONF="${DESTDIR}/etc/tankie/brain.yaml"
+BRAIN_UNIT="${DESTDIR}/etc/systemd/system/tankie-brain.service"
 UNIT_NAME="tankie-brain.service"
-STATE_DIR="/var/lib/tankie"
-BRAIN_DATA_DIR="/var/lib/tankie/brain"
-PKG_SRC="${SCRIPT_DIR}/brain"
+STATE_DIR="${DESTDIR}/var/lib/tankie"
+BRAIN_DATA_DIR="${STATE_DIR}/brain"
+# This directory IS the brain package (raspberry_pi/brain/__main__.py lives here).
+PKG_SRC="${SCRIPT_DIR}"
 REQ_SRC="${SCRIPT_DIR}/requirements.txt"
 CONF_SRC="${SCRIPT_DIR}/../conf/brain.yaml"
 UNIT_SRC="${SCRIPT_DIR}/tankie-brain.service"
@@ -94,7 +98,9 @@ fi
 log "installing brain package to ${PKG_DST} …"
 rm -rf "${PKG_DST}"
 mkdir -p "${PKG_DST}"
-(cd "${PKG_SRC}" && tar --exclude=__pycache__ -cf - .) | tar -C "${PKG_DST}" -xf -
+# Only the Python package is copied: the installer's own files stay in the checkout.
+(cd "${PKG_SRC}" && tar --exclude=__pycache__ --exclude=setup-brain.sh \
+  --exclude=requirements.txt --exclude=tankie-brain.service -cf - .) | tar -C "${PKG_DST}" -xf -
 chmod -R a+rX "${PKG_DST}"
 
 # --- 5. config --------------------------------------------------------------
