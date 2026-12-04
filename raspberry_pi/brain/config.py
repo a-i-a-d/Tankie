@@ -47,6 +47,7 @@ _ENV_OVERRIDES = {
     "TANKIE_RECORD_HUMAN_DRIVE": "record_human_drive",
     "TANKIE_RECORD_HUMAN_HZ": "record_human_hz",
     "TANKIE_RECORD_HUMAN_MAX_MB": "record_human_max_mb",
+    "TANKIE_RECORD_HUMAN_MIN_FREE_MB": "record_human_min_free_mb",
 }
 
 # Keys removed by issue #195 (superseded by the bridge control modes). They are
@@ -126,6 +127,7 @@ _SCALAR_FIELDS = (
     "record_human_drive",
     "record_human_hz",
     "record_human_max_mb",
+    "record_human_min_free_mb",
     "mcp_port",
 )
 
@@ -215,6 +217,9 @@ class BrainConfig:
     record_human_drive: bool = False
     record_human_hz: float = 2.0
     record_human_max_mb: int = 500
+    # Recording pauses while the filesystem has less free space than this (the
+    # SD card is shared with the state files and logs, #71/#143).
+    record_human_min_free_mb: int = 200
     mcp_port: int = 9000
     auto_profile: AutoProfile = field(default_factory=AutoProfile)
     timeouts: Timeouts = field(default_factory=Timeouts)
@@ -346,6 +351,19 @@ def _coerce_record_human(values: dict) -> None:
                        values.get("record_human_max_mb"), defaults.record_human_max_mb)
         mb = defaults.record_human_max_mb
     values["record_human_max_mb"] = mb
+
+    floor = values.get("record_human_min_free_mb")
+    if isinstance(floor, str):
+        try:
+            floor = int(floor.strip())
+        except ValueError:
+            pass
+    if isinstance(floor, bool) or not isinstance(floor, int) or floor < 0:
+        logger.warning("record_human_min_free_mb=%r must be an integer >= 0; using %d",
+                       values.get("record_human_min_free_mb"),
+                       defaults.record_human_min_free_mb)
+        floor = defaults.record_human_min_free_mb
+    values["record_human_min_free_mb"] = floor
 
 
 def _coerce_block_classes(value) -> tuple:

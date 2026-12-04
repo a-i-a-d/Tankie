@@ -117,6 +117,8 @@ data_log_keep: 5
 record_human_drive: false
 record_human_hz: 2
 record_human_max_mb: 500
+# Recording pauses while the disk has less free space than this (MB).
+record_human_min_free_mb: 200
 
 # --- MCP (#69 D: MCP server on the Pi, Phase 3) ---
 mcp_port: 9000

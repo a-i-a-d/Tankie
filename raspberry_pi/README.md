@@ -136,7 +136,8 @@ state file.
 in `brain.yaml` (env `TANKIE_RECORD_HUMAN_DRIVE`) to store a camera frame and the
 human's command every `record_human_hz` seconds while drive is `human`, in
 `/var/lib/tankie/brain/human_drive.jsonl` (frames in `human_drive_frames/`), up to
-`record_human_max_mb` (500 MB). The files hold camera frames: see
+`record_human_max_mb` (500 MB), and pauses below `record_human_min_free_mb` (200 MB)
+of free disk space. The files are private (0600). They hold camera frames: see
 [docs/ai-control.md](../docs/ai-control.md#recording-human-driving-issue-196).
 
 ## Pi UI (control and config page)

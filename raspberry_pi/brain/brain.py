@@ -301,6 +301,7 @@ class Brain:
                 self._cfg.data_log_dir,
                 hz=self._cfg.record_human_hz,
                 max_mb=self._cfg.record_human_max_mb,
+                min_free_mb=self._cfg.record_human_min_free_mb,
                 enabled=True,
             )
         except Exception as exc:  # noqa: BLE001
@@ -348,7 +349,8 @@ class Brain:
             self._started_order.append(self._reflex)
         if _safe_start(self._deliberation, "DeliberationLoop"):
             self._started_order.append(self._deliberation)
-        # Last, so it is the first one stopped (it reads the grabber).
+        # Last, so it is the first one stopped (it reads the grabber). Recording
+        # is optional: _safe_start logs a failure and the brain starts without it.
         if _safe_start(self._recorder, "HumanDriveRecorder"):
             self._started_order.append(self._recorder)
 

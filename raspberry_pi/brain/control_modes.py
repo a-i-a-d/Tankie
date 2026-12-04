@@ -73,6 +73,9 @@ class ControlSnapshot:
     # recorder (#196). None when unreadable or not yet reported.
     speed: Optional[int] = None
     steer: Optional[int] = None
+    # The bridge's link to the ESP (its ``link_up`` flag). When False, speed and
+    # steer in ``last_state`` are stale and must not be recorded (#196).
+    link_up: bool = False
 
     @property
     def drive_ai(self) -> bool:
@@ -141,6 +144,7 @@ def parse_control_state(reply: Any, *, epoch: int = 0) -> ControlSnapshot:
         epoch=epoch,
         speed=_int_or_none(last_state.get("speed")),
         steer=_int_or_none(last_state.get("steer")),
+        link_up=reply.get("link_up") is True,
     )
 
 

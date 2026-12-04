@@ -22,6 +22,7 @@ import errno
 import json
 import logging
 import os
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -53,10 +54,10 @@ _MB = 1024 * 1024
 # fakes
 # ===========================================================================
 def state_reply(drive="human", camera="ai", *, maintenance=False,
-                speed=0, steer=0, pan=90, tilt=90):
+                speed=0, steer=0, pan=90, tilt=90, link_up=True):
     """The bridge's ``state`` reply (no ``ok`` key on success)."""
     return {
-        "link_up": True,
+        "link_up": link_up,
         "maintenance": maintenance,
         "control": {"drive": drive, "camera": camera},
         "last_state": {"speed": speed, "steer": steer, "pan": pan, "tilt": tilt},
@@ -125,7 +126,14 @@ def _monitor(bridge):
     return ControlModeMonitor(bridge, poll_s=0.0, clock=Clock())
 
 
-def _recorder(tmp_path, bridge, grabber=None, *, hz=2.0, max_mb=500, enabled=True):
+PLENTY = 10 ** 12  # bytes of free space: the disk guard does not interfere
+
+
+def _recorder(tmp_path, bridge, grabber=None, *, hz=2.0, max_mb=500, enabled=True,
+              clock=None, disk_free=None, settled=True):
+    """A recorder on a fake clock. ``settled`` starts the human session past the
+    1 s settle window (the sampling-rule tests are not about the settle window;
+    the settle tests build their recorder with ``settled=False``)."""
     rec = HumanDriveRecorder(
         grabber if grabber is not None else FakeGrabber(),
         _monitor(bridge),
@@ -133,8 +141,11 @@ def _recorder(tmp_path, bridge, grabber=None, *, hz=2.0, max_mb=500, enabled=Tru
         hz=hz,
         max_mb=max_mb,
         enabled=enabled,
-        clock=Clock(),
+        clock=clock if clock is not None else Clock(),
+        disk_free=disk_free if disk_free is not None else (lambda p: PLENTY),
     )
+    if settled:
+        rec._human_since = float("-inf")
     return rec
 
 
@@ -251,9 +262,12 @@ def test_disabled_recorder_writes_nothing(tmp_path):
 
 def test_records_only_when_drive_is_human(tmp_path):
     bridge = FakeBridge(state_reply(drive="ai", speed=40))
-    rec = _recorder(tmp_path, bridge)
+    clock = Clock()
+    rec = _recorder(tmp_path, bridge, clock=clock)
     assert rec.tick() is False
     bridge.state = state_reply(drive="human", speed=40)
+    assert rec.tick() is False  # first human tick: the settle window starts here
+    clock.t += 1.5              # and has passed
     assert rec.tick() is True
     assert len(_lines(tmp_path)) == 1
 
@@ -281,14 +295,17 @@ def test_recording_stops_when_drive_returns_to_ai(tmp_path):
 
 def test_first_human_tick_after_switch_is_not_a_camera_move(tmp_path):
     """Leaving human forgets the camera position: the next human tick starts fresh."""
+    clock = Clock()
     bridge = FakeBridge(state_reply(drive="human", pan=10, tilt=10))
-    rec = _recorder(tmp_path, bridge)
+    rec = _recorder(tmp_path, bridge, clock=clock)
     assert rec.tick() is False  # idle, first human tick: pan/tilt (10, 10) remembered
     # The camera is moved under AI control (not recorded), then the human takes over.
     bridge.state = state_reply(drive="ai", pan=50, tilt=10)
     assert rec.tick() is False
+    clock.t += 5.0  # past the settle window of the new human session
     bridge.state = state_reply(drive="human", pan=50, tilt=10)
     assert rec.tick() is False  # the move happened under AI, not by the human: skipped
+    clock.t += 1.5              # the settle window of this session has passed
     bridge.state = state_reply(drive="human", pan=60, tilt=10)
     assert rec.tick() is True   # a real human camera move from here on
 
@@ -458,25 +475,59 @@ def test_existing_files_count_toward_the_limit(tmp_path):
 # recorder: failures are handled, logged at a limited rate, never crash
 # ===========================================================================
 def test_write_error_is_handled_and_leaves_no_partial_files(tmp_path, monkeypatch, caplog):
+    clock = Clock()
     bridge = FakeBridge(state_reply(drive="human", speed=10))
-    rec = _recorder(tmp_path, bridge)
+    rec = _recorder(tmp_path, bridge, clock=clock)
+    attempts = {"n": 0}
 
     def no_space(fd, data):
+        attempts["n"] += 1
         raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(human_record.os, "write", no_space)
     with caplog.at_level(logging.WARNING, logger="brain.human_record"):
         assert rec.tick() is False
-        assert rec.tick() is False  # the second failure does not raise either
+        assert rec.tick() is False  # backing off: no second attempt, no raise
+        assert rec.tick() is False
+        clock.t += 31.0             # back-off over: one more attempt
+        assert rec.tick() is False
+    assert attempts["n"] == 2       # one per back-off window, not one per tick
     assert rec.status()["write_errors"] == 2
+    assert rec.status()["skipped_backoff"] == 2
     assert _frames(tmp_path) == []  # the orphaned frame was removed
-    # rate-limited: two failures within the interval -> one warning
+    # rate-limited: failures within the log interval -> one warning
     assert sum("write failed" in r.getMessage() for r in caplog.records) == 1
 
 
-def test_write_error_recovers_when_space_returns(tmp_path, monkeypatch):
+def test_write_error_triggers_backoff_and_no_reencode(tmp_path, monkeypatch):
+    """After ENOSPC the next ticks do not even read or encode a frame."""
+    clock = Clock()
     bridge = FakeBridge(state_reply(drive="human", speed=10))
-    rec = _recorder(tmp_path, bridge)
+
+    class CountingGrabber(FakeGrabber):
+        reads = 0
+
+        def read_latest(self):
+            CountingGrabber.reads += 1
+            return super().read_latest()
+
+    rec = _recorder(tmp_path, bridge, grabber=CountingGrabber(), clock=clock)
+
+    def no_space(fd, data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(human_record.os, "write", no_space)
+    assert rec.tick() is False
+    reads_after_error = CountingGrabber.reads
+    for _ in range(5):
+        assert rec.tick() is False
+    assert CountingGrabber.reads == reads_after_error  # no frame grabbed during back-off
+
+
+def test_write_error_recovers_when_space_returns(tmp_path, monkeypatch):
+    clock = Clock()
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge, clock=clock)
     real_write = os.write
     calls = {"n": 0}
 
@@ -488,6 +539,7 @@ def test_write_error_recovers_when_space_returns(tmp_path, monkeypatch):
 
     monkeypatch.setattr(human_record.os, "write", flaky)
     assert rec.tick() is False
+    clock.t += 31.0
     assert rec.tick() is True
     assert len(_lines(tmp_path)) == 1
 
@@ -620,3 +672,246 @@ def test_brain_with_recording_on_but_no_camera_does_not_record(tmp_path, caplog,
                       pending_action=PendingAction())
     assert brain._recorder is None
     assert any("human-drive recording" in r.getMessage() for r in caplog.records)
+
+
+# ===========================================================================
+# follow-up: startup can't deadlock or block the brain
+# ===========================================================================
+def _run_bounded(fn, timeout_s=5.0):
+    """Run ``fn`` in a daemon thread; return True if it finished in time."""
+    done = threading.Event()
+
+    def runner():
+        fn()
+        done.set()
+
+    threading.Thread(target=runner, name="bounded-call", daemon=True).start()
+    return done.wait(timeout_s)
+
+
+def test_start_returns_when_the_size_scan_fails(tmp_path, monkeypatch):
+    """The scan logs on OSError (via _log_rate, which takes the lock). It used to run
+    under the lock, so start() deadlocked. It must return promptly."""
+    (tmp_path / "brain" / FRAMES_DIR_NAME).mkdir(parents=True)
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge, settled=False)
+
+    def unreadable(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(human_record.os, "scandir", unreadable)
+    assert _run_bounded(rec.start, timeout_s=5.0), "start() hung on the size scan"
+    try:
+        assert rec.status()["enabled"] is True
+        # the recorder still runs; a failed scan just means "count what we know"
+        monkeypatch.undo()
+        assert rec.tick() is False  # not settled yet: the settle window
+    finally:
+        rec.stop()
+
+
+def test_brain_start_is_not_blocked_by_the_recorder(tmp_path, monkeypatch):
+    """A recorder whose start() raises must not stop the brain from starting."""
+    class RaisingRecorder:
+        def start(self):
+            raise RuntimeError("recorder start exploded")
+
+        def stop(self):
+            pass
+
+    class StartCountingGrabber(FakeGrabber):
+        starts = 0
+
+        def start(self):
+            StartCountingGrabber.starts += 1
+
+        def stop(self):
+            pass
+
+    recorder = RaisingRecorder()
+    brain = Brain(_cfg(tmp_path), bridge=FakeBridge(), grabber=StartCountingGrabber(),
+                  localai=FakeLocalAI(), task_queue=TaskQueue(),
+                  pending_action=PendingAction(), recorder=recorder)
+    assert _run_bounded(brain.start, timeout_s=5.0), "Brain.start() blocked"
+    try:
+        assert StartCountingGrabber.starts == 1
+        assert brain._task_poller is not None and brain._task_poller.is_alive()
+        assert not any(c is recorder for c in brain._started_order)
+    finally:
+        brain.stop()
+
+
+def test_brain_start_with_real_recorder_and_unreadable_frames_dir(tmp_path, monkeypatch):
+    """The real recorder path: an unreadable frames directory must not hang Brain.start()."""
+    (tmp_path / "brain" / FRAMES_DIR_NAME).mkdir(parents=True)
+
+    def unreadable(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(human_record.os, "scandir", unreadable)
+    brain = Brain(_cfg(tmp_path, record_human_drive=True), bridge=FakeBridge(),
+                  grabber=FakeGrabber(), localai=FakeLocalAI(),
+                  task_queue=TaskQueue(), pending_action=PendingAction())
+    assert _run_bounded(brain.start, timeout_s=5.0), "Brain.start() hung"
+    try:
+        assert brain._recorder in brain._started_order
+    finally:
+        monkeypatch.undo()
+        brain.stop()
+
+
+# ===========================================================================
+# follow-up: free-space floor
+# ===========================================================================
+def test_low_free_space_pauses_and_resumes(tmp_path, caplog):
+    clock = Clock()
+    free = {"bytes": 100 * _MB}
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge, clock=clock,
+                    disk_free=lambda p: free["bytes"])  # floor: the 200 MB default
+    with caplog.at_level(logging.WARNING, logger="brain.human_record"):
+        for _ in range(3):
+            assert rec.tick() is False          # paused: 100 MB < 200 MB floor
+            clock.t += 11.0                     # the space check is re-measured each 10 s
+    st = rec.status()
+    assert st["low_space"] is True and st["skipped_low_space"] == 3
+    assert _lines(tmp_path) == [] and _frames(tmp_path) == []
+    assert sum("paused" in r.getMessage() for r in caplog.records) == 1  # logged once
+
+    free["bytes"] = 500 * _MB
+    clock.t += 11.0
+    assert rec.tick() is True                   # space is back: recording resumes
+    assert rec.status()["low_space"] is False
+    assert sum("resumed" in r.getMessage() for r in caplog.records) == 1
+    assert len(_lines(tmp_path)) == 1
+
+
+def test_free_space_is_measured_on_an_interval_not_every_tick(tmp_path):
+    clock = Clock()
+    calls = {"n": 0}
+
+    def free(p):
+        calls["n"] += 1
+        return PLENTY
+
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge, clock=clock, disk_free=free)
+    for _ in range(5):
+        rec.tick()
+        clock.t += 1.0
+    assert calls["n"] == 1  # 5 s of ticks, one measurement
+
+
+def test_unmeasurable_free_space_does_not_stop_recording(tmp_path):
+    def broken(p):
+        raise OSError("statvfs failed")
+
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge, disk_free=broken)
+    assert rec.tick() is True
+
+
+def test_min_free_mb_zero_disables_the_floor(tmp_path):
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = HumanDriveRecorder(FakeGrabber(), _monitor(bridge), tmp_path / "brain",
+                             min_free_mb=0, enabled=True, disk_free=lambda p: 1,
+                             clock=Clock())
+    rec._human_since = float("-inf")
+    assert rec.tick() is True
+
+
+# ===========================================================================
+# follow-up: label freshness (link, settle window)
+# ===========================================================================
+def test_link_down_records_nothing(tmp_path):
+    bridge = FakeBridge(state_reply(drive="human", speed=40, link_up=False))
+    rec = _recorder(tmp_path, bridge)
+    assert rec.tick() is False
+    assert rec.tick() is False
+    assert _lines(tmp_path) == [] and _frames(tmp_path) == []
+    assert rec.status()["skipped_link_down"] == 2
+    bridge.state = state_reply(drive="human", speed=40, link_up=True)
+    assert rec.tick() is True                   # link back: recording resumes
+
+
+def test_link_flag_is_parsed_into_the_snapshot():
+    from brain.control_modes import parse_control_state
+
+    assert parse_control_state(state_reply(link_up=True)).link_up is True
+    assert parse_control_state(state_reply(link_up=False)).link_up is False
+    no_flag = state_reply()
+    del no_flag["link_up"]
+    assert parse_control_state(no_flag).link_up is False  # missing = not known to be up
+    assert parse_control_state(None).link_up is False
+
+
+def test_first_second_after_a_switch_to_human_records_nothing(tmp_path):
+    """The last_state speed may still be the AI's for up to ~1 s after the switch."""
+    clock = Clock()
+    bridge = FakeBridge(state_reply(drive="ai", speed=40))
+    rec = _recorder(tmp_path, bridge, clock=clock, settled=False)
+    assert rec.tick() is False                  # AI in control
+    bridge.state = state_reply(drive="human", speed=40)   # switch; last_state still AI's
+    assert rec.tick() is False                  # first human tick: settling
+    clock.t += 0.5
+    assert rec.tick() is False                  # still inside the 1 s window
+    clock.t += 0.6
+    assert rec.tick() is True                   # 1.1 s after the switch: labels are human's
+    assert len(_lines(tmp_path)) == 1
+    assert rec.status()["skipped_settling"] == 2
+
+
+def test_settle_window_restarts_for_each_human_session(tmp_path):
+    clock = Clock()
+    bridge = FakeBridge(state_reply(drive="human", speed=40))
+    rec = _recorder(tmp_path, bridge, clock=clock, settled=False)
+    rec.tick()
+    clock.t += 2.0
+    assert rec.tick() is True
+    bridge.state = state_reply(drive="ai", speed=40)
+    rec.tick()
+    bridge.state = state_reply(drive="human", speed=40)
+    assert rec.tick() is False                  # a new session: settle again
+
+
+# ===========================================================================
+# follow-up: file permissions
+# ===========================================================================
+def test_frames_dir_and_files_are_private(tmp_path):
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge)
+    assert rec.tick() is True
+    d = tmp_path / "brain" / FRAMES_DIR_NAME
+    line = _lines(tmp_path)[0]
+    frame = d / line["frame"]
+    assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(frame).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(tmp_path / "brain" / JSONL_NAME).st_mode) == 0o600
+
+
+def test_wide_existing_frames_dir_and_jsonl_are_tightened(tmp_path):
+    d = tmp_path / "brain" / FRAMES_DIR_NAME
+    d.mkdir(parents=True)
+    os.chmod(d, 0o755)
+    jsonl = tmp_path / "brain" / JSONL_NAME
+    jsonl.write_text("")
+    os.chmod(jsonl, 0o644)
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge)
+    assert rec.tick() is True
+    assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(jsonl).st_mode) == 0o600
+
+
+# ===========================================================================
+# follow-up: config key record_human_min_free_mb
+# ===========================================================================
+def test_min_free_mb_default_env_and_validation(tmp_path):
+    assert BrainConfig().record_human_min_free_mb == 200
+    assert load_config(path=tmp_path / "x.yaml", env={}).record_human_min_free_mb == 200
+    c = load_config(path=tmp_path / "x.yaml", env={"TANKIE_RECORD_HUMAN_MIN_FREE_MB": "50"})
+    assert c.record_human_min_free_mb == 50
+    c = load_config(path=tmp_path / "x.yaml", env={"TANKIE_RECORD_HUMAN_MIN_FREE_MB": "-1"})
+    assert c.record_human_min_free_mb == 200
+    c = load_config(path=tmp_path / "x.yaml", env={"TANKIE_RECORD_HUMAN_MIN_FREE_MB": "lots"})
+    assert c.record_human_min_free_mb == 200

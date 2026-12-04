@@ -78,7 +78,11 @@ regardless of where pytest is invoked from.
   command and no VLM call while recording; the size limit (stop, no rotation,
   bytes already on disk count); write, grab and encode failures handled and
   logged at a limited rate; the `HumanDriveSample` schema round trip; the Brain
-  wiring (built only when on, stopped with the brain, `state()`).
+  wiring (built only when on, stopped with the brain, `state()`). Follow-up:
+  the size scan cannot deadlock `start()` (bounded-call test); the free-space
+  floor pauses and resumes; the back-off after a write error; nothing recorded
+  while the link is down or in the 1 s after a switch to human; the 0700/0600
+  file modes; a failing recorder does not stop `Brain.start()`.
 - `frame_grab` (T3, #74) — the non-blocking latest-frame contract:
   `read_latest()` returns the last frame from a fake source, `None` before the
   first frame and after `stale_after_s`; a source that stops producing keeps
