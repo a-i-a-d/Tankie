@@ -15,7 +15,8 @@
 Description=Tankie serial bridge (NDJSON control link to ESP8266)
 Documentation=https://github.com/a-i-a-d/Tankie/issues/29
 After=network.target
-# The CH340 USB-serial device must be present before we open it.
+# The default port is the Pi's native UART (/dev/ttyS0). Wait for udev so the
+# device node and its permissions exist before we open it.
 After=systemd-udev-settled.service
 Wants=systemd-udev-settled.service
 
@@ -30,6 +31,9 @@ NotifyAccess=main
 # or a dead reader/socket thread). The bridge pings every 2.5 s (half of
 # WatchdogSec), so a ping may be late by up to 2.5 s before a restart.
 WatchdogSec=5
+# READY=1 is sent within milliseconds of start, so this only bounds a hang
+# before READY (for example a blocked open); a start that times out fails.
+TimeoutStartSec=15
 # Run as the pi user (dialout group gives access to /dev/ttyS0).
 User=pi
 Group=pi

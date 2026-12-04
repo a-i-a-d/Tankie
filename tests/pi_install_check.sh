@@ -16,7 +16,7 @@
 # Pi UI (issue #197): unit directives, installer exec bit (disk and git
 #      index), package entry point, config-only-if-absent, pip only in the venv.
 #   8. serial bridge systemd watchdog (issue #194): Type=notify, WatchdogSec,
-#      Restart=always, NotifyAccess=main, no --daemon in ExecStart.
+#      TimeoutStartSec, Restart=always, NotifyAccess=main, no --daemon in ExecStart.
 #
 # Fails (exit 1) on any violation.
 set -euo pipefail
@@ -298,10 +298,12 @@ grep -qE '^WatchdogSec=[1-9][0-9]*$' "${UNIT}" \
   || fail "tankie-serial.service must set WatchdogSec=<seconds> (bridge pings at half of it)"
 grep -qx 'Restart=always' "${UNIT}" \
   || fail "tankie-serial.service must keep Restart=always (a watchdog restart must happen)"
+grep -qE '^TimeoutStartSec=[1-9][0-9]*$' "${UNIT}" \
+  || fail "tankie-serial.service must bound start-up with TimeoutStartSec=<seconds>"
 if grep -qE '^ExecStart=.*--daemon' "${UNIT}"; then
   fail "tankie-serial.service ExecStart must not use --daemon (a forking bridge breaks Type=notify)"
 fi
-ok "tankie-serial.service is Type=notify with WatchdogSec, NotifyAccess=main, Restart=always"
+ok "tankie-serial.service is Type=notify with WatchdogSec, TimeoutStartSec, NotifyAccess=main, Restart=always"
 
 grep -q 'def sd_notify' "${BRIDGE_PY}" \
   || fail "bridge.py must define sd_notify (issue #194)"

@@ -25,6 +25,7 @@
 # created directly in the temp dir (TANKIE_HARNESS_TMP overrides it).
 #
 # Usage: python3 tests/bridge_watchdog_harness.py
+import atexit
 import contextlib
 import importlib.util
 import logging
@@ -68,6 +69,8 @@ spec.loader.exec_module(mod)
 logging.getLogger("tankie-bridge").setLevel(logging.CRITICAL)
 
 SANDBOX = tempfile.mkdtemp(prefix="wd", dir=os.environ.get("TANKIE_HARNESS_TMP") or None)
+# Also removed when the run dies early (an uncaught error), not only at the end.
+atexit.register(shutil.rmtree, SANDBOX, True)
 KEEPALIVE_MS = 20
 NOTIFY_KEYS = ("NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID")
 
@@ -101,6 +104,7 @@ class FakeNotify:
     """A bound SOCK_DGRAM socket that plays systemd's notify socket."""
 
     def __init__(self, address):
+        self.address = address
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.sock.bind(address)
         self.sock.setblocking(False)
@@ -115,6 +119,8 @@ class FakeNotify:
 
     def close(self):
         self.sock.close()
+        with contextlib.suppress(OSError):
+            os.unlink(self.address)
 
 
 def make_bridge(sock_name="b.sock", **overrides):
@@ -368,27 +374,14 @@ with notify_env(WATCHDOG_USEC=5000000, WATCHDOG_PID=os.getpid() + 100000):
 with notify_env(WATCHDOG_USEC=5000000, WATCHDOG_PID=os.getpid()):
     check(mod.watchdog_interval_s() == 2.5, "WATCHDOG_PID of this process -> pings")
 
-# --- W11: a real daemon run: READY, SIGTERM -> STOPPING, stop line, clean exit --
-print("W11: main() under systemd-style SIGTERM: READY, STOPPING, stop line, exit 0")
+# --- W11: real daemon runs (main() in a child process, stubbed serial) -------
+print("W11: main() in a child process: SIGTERM shutdown, double SIGTERM, start failure")
 import json as _json
 import subprocess
 
-if os.name != "posix":
-    print("SKIP: SIGTERM test needs POSIX")
-else:
-    e2e_dir = tempfile.mkdtemp(prefix="we", dir=SANDBOX)
-    cfg_path = os.path.join(e2e_dir, "bridge.yaml")
-    wire_log = os.path.join(e2e_dir, "wire.log")
-    port = os.path.join(e2e_dir, "ttyfake")
-    open(port, "w").close()
-    open(cfg_path, "w").close()
-    e2e_notify = short_path("e2e.sock")
-    e2e_sock = os.path.join(e2e_dir, "b.sock")
-    e2e_cfg = {"serial_port": port, "state_file": os.path.join(e2e_dir, "state.json"),
-               "socket_path": e2e_sock, "keepalive_ms": 50}
-    runner = """
-import importlib.util, json, os, runpy, sys, time, types
-WIRE, CFG = %r, %r
+RUNNER = """
+import json, runpy, sys, time, types
+WIRE, CFG = %(wire)r, %(cfg)r
 ser = types.ModuleType("serial")
 class FakeSerial:
     def __init__(self, *a, **k):
@@ -399,6 +392,8 @@ class FakeSerial:
         time.sleep(0.05)
         return b""
     def write(self, data):
+        if data.startswith(b'{"cmd":"stop"}'):
+            time.sleep(0.5)  # keep stop() busy: a second SIGTERM lands inside it
         with open(WIRE, "ab") as f:
             f.write(data)
     def flush(self):
@@ -410,48 +405,116 @@ sys.modules["serial"] = ser
 yml = types.ModuleType("yaml")
 yml.safe_load = lambda f: json.load(open(CFG))
 sys.modules["yaml"] = yml
-sys.argv = ["bridge.py", "--config", %r]
-runpy.run_path(%r, run_name="__main__")
-""" % (wire_log, os.path.join(e2e_dir, "cfg.json"), cfg_path, os.path.abspath(path))
-    with open(os.path.join(e2e_dir, "cfg.json"), "w") as f:
-        _json.dump(e2e_cfg, f)
-    runner_path = os.path.join(e2e_dir, "runner.py")
-    with open(runner_path, "w") as f:
-        f.write(runner)
+sys.argv = ["bridge.py", "--config", %(cfgyaml)r]
+runpy.run_path(%(bridge)r, run_name="__main__")
+"""
 
-    e2e_fake = FakeNotify(e2e_notify)
-    env = dict(os.environ, NOTIFY_SOCKET=e2e_notify, WATCHDOG_USEC="5000000")
-    env.pop("WATCHDOG_PID", None)
-    proc = subprocess.Popen([sys.executable, runner_path], env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    got = []
-    deadline = time.monotonic() + 8.0
-    while time.monotonic() < deadline and not ("READY=1" in got and "WATCHDOG=1" in got):
-        e2e_fake.sock.setblocking(True)
-        e2e_fake.sock.settimeout(0.5)
-        try:
-            got.append(e2e_fake.sock.recv(4096).decode())
-        except socket.timeout:
-            pass
-        finally:
-            e2e_fake.sock.setblocking(False)
-    check("READY=1" in got, "daemon sends READY=1 under a notify socket: %r" % got)
-    check(got[:1] == ["READY=1"] and "WATCHDOG=1" in got,
-          "daemon pings WATCHDOG=1 after READY while running: %r" % got)
-    proc.send_signal(signal.SIGTERM)
+
+def run_daemon(name, port_exists=True, second_sigterm=False):
+    """Run the real daemon once and return what it did. Always cleans up:
+    the child is killed if still alive, the notify socket is closed and the
+    case directory is removed, even when a check or an exception fails."""
+    case_dir = tempfile.mkdtemp(prefix="we", dir=SANDBOX)
+    res = {"rc": None, "got": [], "wire": "", "sock_exists": None, "state": None}
+    proc = None
+    notify_path = short_path("e%s.sock" % name)  # short: AF_UNIX limit
+    fake_n = None
     try:
-        rc = proc.wait(timeout=8.0)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        rc = None
-    time.sleep(0.1)
-    got += e2e_fake.drain()
-    check(rc == 0, "daemon exits 0 on SIGTERM (rc=%r)" % rc)
-    check("STOPPING=1" in got, "daemon sends STOPPING=1 on SIGTERM: %r" % got)
-    wire = open(wire_log, "rb").read().decode() if os.path.exists(wire_log) else ""
-    check('{"cmd":"stop"}' in wire, "SIGTERM runs stop(): a stop line reaches the ESP")
-    check(not os.path.exists(e2e_sock), "SIGTERM runs stop(): the socket file is removed")
-    e2e_fake.close()
+        port = os.path.join(case_dir, "ttyfake")
+        if port_exists:
+            open(port, "w").close()
+        cfg_yaml = os.path.join(case_dir, "bridge.yaml")
+        open(cfg_yaml, "w").close()
+        wire_log = os.path.join(case_dir, "wire.log")
+        sock_path = os.path.join(case_dir, "b.sock")
+        state_path = os.path.join(case_dir, "state.json")
+        cfg_json = os.path.join(case_dir, "cfg.json")
+        with open(cfg_json, "w") as f:
+            _json.dump({"serial_port": port, "state_file": state_path,
+                        "socket_path": sock_path, "keepalive_ms": 50}, f)
+        runner_path = os.path.join(case_dir, "runner.py")
+        with open(runner_path, "w") as f:
+            f.write(RUNNER % {"wire": wire_log, "cfg": cfg_json,
+                              "cfgyaml": cfg_yaml, "bridge": os.path.abspath(path)})
+
+        fake_n = FakeNotify(notify_path)
+        env = dict(os.environ, NOTIFY_SOCKET=notify_path, WATCHDOG_USEC="5000000")
+        env.pop("WATCHDOG_PID", None)
+        proc = subprocess.Popen([sys.executable, runner_path], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        got = res["got"]
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and proc.poll() is None \
+                and not ("READY=1" in got and "WATCHDOG=1" in got):
+            fake_n.sock.setblocking(True)
+            fake_n.sock.settimeout(0.5)
+            try:
+                got.append(fake_n.sock.recv(4096).decode())
+            except socket.timeout:
+                pass
+            finally:
+                fake_n.sock.setblocking(False)
+        if "WATCHDOG=1" in got and proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            if second_sigterm:
+                # STOPPING=1 is the first thing stop() sends; the stop-line
+                # write then sleeps, so this signal arrives during stop().
+                t_end = time.monotonic() + 5.0
+                while time.monotonic() < t_end and "STOPPING=1" not in got:
+                    fake_n.sock.setblocking(True)
+                    fake_n.sock.settimeout(0.5)
+                    try:
+                        got.append(fake_n.sock.recv(4096).decode())
+                    except socket.timeout:
+                        pass
+                    finally:
+                        fake_n.sock.setblocking(False)
+                proc.send_signal(signal.SIGTERM)
+        try:
+            res["rc"] = proc.wait(timeout=8.0)
+        except subprocess.TimeoutExpired:
+            res["rc"] = "timeout"
+        time.sleep(0.1)
+        got += fake_n.drain()
+        res["sock_exists"] = os.path.exists(sock_path)
+        if os.path.exists(wire_log):
+            res["wire"] = open(wire_log, "rb").read().decode()
+        if os.path.exists(state_path):
+            with open(state_path) as f:
+                res["state"] = _json.load(f)
+        return res
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if fake_n is not None:
+            fake_n.close()
+        shutil.rmtree(case_dir, ignore_errors=True)
+
+
+if os.name != "posix":
+    print("SKIP: daemon SIGTERM tests need POSIX")
+else:
+    r = run_daemon("sig")
+    check(r["got"][:1] == ["READY=1"] and "WATCHDOG=1" in r["got"],
+          "daemon sends READY=1 first, then WATCHDOG=1 while running: %r" % r["got"])
+    check(r["rc"] == 0, "daemon exits 0 on SIGTERM (rc=%r)" % (r["rc"],))
+    check("STOPPING=1" in r["got"], "daemon sends STOPPING=1 on SIGTERM: %r" % r["got"])
+    check('{"cmd":"stop"}' in r["wire"], "SIGTERM runs stop(): a stop line reaches the ESP")
+    check(r["sock_exists"] is False, "SIGTERM runs stop(): the socket file is removed")
+
+    r = run_daemon("dbl", second_sigterm=True)
+    check(r["rc"] == 0, "a second SIGTERM right after the first does not abort shutdown (rc=%r)" % (r["rc"],))
+    check("STOPPING=1" in r["got"], "second SIGTERM: STOPPING=1 still sent: %r" % r["got"])
+    check('{"cmd":"stop"}' in r["wire"], "second SIGTERM: stop line still reaches the ESP")
+    check(r["sock_exists"] is False, "second SIGTERM: socket file still removed")
+
+    r = run_daemon("nop", port_exists=False)
+    check(r["rc"] == 1, "missing serial port: daemon exits 1 (rc=%r)" % (r["rc"],))
+    check("READY=1" not in r["got"], "missing serial port: no READY=1 is sent: %r" % r["got"])
+    check(r["wire"] == "", "missing serial port: nothing is written to the ESP")
+    check(r["state"] is not None and r["state"].get("link_up") is False,
+          "missing serial port: finally -> stop() records link_up false: %r" % (r["state"],))
 
 fake.close()
 shutil.rmtree(SANDBOX, ignore_errors=True)

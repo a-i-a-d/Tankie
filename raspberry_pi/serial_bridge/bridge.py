@@ -1383,10 +1383,11 @@ def main():
     # Issue #194: systemd stops the unit with SIGTERM. Turn the first one into
     # a normal exit so stop() runs (STOPPING=1, stop line to the ESP, socket
     # unlink). The handler is set before start(), so a SIGTERM during start-up
-    # also takes this path. The default handler is restored, so a second
-    # SIGTERM during stop() cannot abort the cleanup.
+    # also takes this path. Further SIGTERMs are ignored (SIG_IGN), so one
+    # arriving during stop() cannot abort the cleanup. If stop() hangs anyway,
+    # systemd's SIGKILL after TimeoutStopSec is the backstop.
     def _on_sigterm(signum, frame):
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, _on_sigterm)
 
