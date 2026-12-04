@@ -426,6 +426,6 @@ def _build_chat_messages(
         elif isinstance(existing, list):
             parts.extend(existing)
         for b64 in images_b64:
-            parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
         msgs[idx] = {**msgs[idx], "content": parts}
     return msgs

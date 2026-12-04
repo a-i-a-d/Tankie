@@ -821,3 +821,189 @@ def test_loop_pending_drive_not_cleared_by_reflex():
         assert pa.get() is not None
     finally:
         loop.stop()
+
+
+# ---------------------------------------------------------------------------
+# issue #164 -- avoid needless work and fail safe on a bad pan/tilt value
+# ---------------------------------------------------------------------------
+
+def _spy_encoder(monkeypatch):
+    """Replace ``frame_to_b64`` in the reflex module with a call recorder."""
+    import brain.reflex as reflex_mod
+
+    calls = []
+    real = reflex_mod.frame_to_b64
+
+    def spy(frame):
+        calls.append(frame)
+        return real(frame)
+
+    monkeypatch.setattr(reflex_mod, "frame_to_b64", spy)
+    return calls
+
+
+def test_tick_disabled_never_encodes_frame(monkeypatch):
+    """#164: with obstacle avoidance off, no JPEG is encoded (nobody uses it)."""
+    calls = _spy_encoder(monkeypatch)
+    bridge = FakeBridge()
+    localai = FakeLocalAI({"ok": True, "detections": []})
+    loop = ReflexLoop(
+        FakeGrabber(_frame()), localai, controller(enabled=False), bridge,
+        pending_action=lambda: {"cmd": "drive", "speed": 20, "steer": 0},
+        hz=100,
+    )
+    for _ in range(5):
+        loop._tick()
+    assert calls == []  # the encoder was never called
+    assert localai.calls == []  # and detect() was not either
+    assert bridge.sent[-1] == {"cmd": "drive", "speed": 20, "steer": 0}
+
+
+def test_tick_enabled_encodes_frame_once_for_detect(monkeypatch):
+    """#164: with obstacle avoidance on, the frame is encoded for detect()."""
+    calls = _spy_encoder(monkeypatch)
+    localai = FakeLocalAI({"ok": True, "detections": []})
+    loop = ReflexLoop(
+        FakeGrabber(_frame()), localai, controller(enabled=True), FakeBridge(),
+        hz=100,
+    )
+    loop._tick()
+    assert len(calls) == 1
+    assert len(localai.calls) == 1
+    assert localai.calls[0][0]  # a non-empty base64 JPEG was sent
+
+
+def test_tick_no_frame_does_not_encode_and_stops(monkeypatch):
+    """#164: the None check comes first -- no encode attempt, and a stop."""
+    calls = _spy_encoder(monkeypatch)
+    bridge = FakeBridge()
+    loop = ReflexLoop(FakeGrabber(None), FakeLocalAI({"ok": True}),
+                      controller(enabled=False), bridge, hz=100)
+    loop._tick()
+    assert calls == []
+    assert bridge.sent == [IDLE_CMD]
+
+
+def test_tick_enabled_unencodable_frame_stops(monkeypatch):
+    """Invariant 4 kept: enabled + frame that cannot be encoded => stop."""
+    import brain.reflex as reflex_mod
+
+    monkeypatch.setattr(reflex_mod, "frame_to_b64", lambda frame: None)
+    localai = FakeLocalAI({"ok": True, "detections": []})
+    bridge = FakeBridge()
+    loop = ReflexLoop(FakeGrabber(_frame()), localai, controller(enabled=True),
+                      bridge, hz=100)
+    loop._tick()
+    assert localai.calls == []
+    assert bridge.sent == [IDLE_CMD]
+
+
+class _Slot:
+    """A one-slot pending action with a real clear (like PendingAction)."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def clear(self):
+        self.value = None
+
+
+@pytest.mark.parametrize("bad", [None, "abc"])
+def test_tick_pending_pan_bad_value_is_one_shot_noop(bad):
+    """#164: a pan with no usable angle must not raise, is consumed (the
+    slot is cleared, a one-shot no-op), and sends neither a pan nor a stop."""
+    slot = _Slot({"cmd": "pan", "pan": bad})
+    bridge = FakeBridge()
+    loop = ReflexLoop(
+        FakeGrabber(_frame()), FakeLocalAI({"ok": True, "detections": []}),
+        controller(), bridge,
+        pending_action=slot.get,
+        pending_clear=slot.clear,
+        hz=100,
+    )
+    loop._tick()  # must not raise
+    assert slot.get() is None  # consumed
+    assert bridge.sent == []  # no pan, and no spurious stop
+    assert loop.stops_sent == 0
+
+
+@pytest.mark.parametrize("key", ["pan", "tilt"])
+def test_tick_next_tick_after_none_angle_is_normal(key):
+    """#164: after a None-angle pan/tilt tick, the next tick behaves as with
+    an empty slot: it sends the idle (drive 0 0 keep-alive) as usual."""
+    slot = _Slot({"cmd": key, key: None})
+    bridge = FakeBridge()
+    loop = ReflexLoop(
+        FakeGrabber(_frame()), FakeLocalAI({"ok": True, "detections": []}),
+        controller(), bridge,
+        pending_action=slot.get,
+        pending_clear=slot.clear,
+        hz=100,
+    )
+    loop._tick()  # invalid one-shot: consumed, nothing sent
+    assert bridge.sent == []
+    loop._tick()  # empty slot: normal idle
+    assert bridge.sent == [IDLE_CMD]
+
+
+def test_loop_thread_none_angle_does_not_stall():
+    """#164: through the thread, a None-angle pan is consumed once and the
+    loop keeps ticking (it does not stall or send a stop per tick)."""
+    slot = _Slot({"cmd": "pan", "pan": None})
+    bridge = FakeBridge()
+    loop = ReflexLoop(
+        FakeGrabber(_frame()), FakeLocalAI({"ok": True, "detections": []}),
+        controller(), bridge,
+        pending_action=slot.get,
+        pending_clear=slot.clear,
+        hz=100,
+    )
+    loop.start()
+    try:
+        assert _wait_until(lambda: loop.ticks >= 3)
+        assert _wait_until(lambda: bridge.sent)  # the loop is not stalled
+    finally:
+        loop.stop()
+    assert slot.get() is None
+    # Only the normal idle keep-alive (empty slot) is sent: the invalid pan
+    # itself sent nothing, and no fallback stop was counted for it.
+    assert all(c == IDLE_CMD for c in bridge.sent)
+    assert loop.stops_sent == 1  # only stop()'s final idle goes through _send_idle
+
+
+def test_tick_valid_pan_still_sent_and_consumed():
+    """#164 regression guard: a valid pan is still applied and cleared."""
+    cleared = []
+    bridge = FakeBridge()
+    loop = ReflexLoop(
+        FakeGrabber(_frame()), FakeLocalAI({"ok": True, "detections": []}),
+        controller(), bridge,
+        pending_action=lambda: {"cmd": "pan", "pan": "45"},
+        pending_clear=lambda: cleared.append(True),
+        hz=100,
+    )
+    loop._tick()
+    assert bridge.sent == [{"cmd": "pan", "angle": 45}]
+    assert cleared == [True]
+
+
+def test_to_bridge_cmd_pan_without_angle_is_none():
+    c = controller()
+    r = c.decide([], IMG_W, IMG_H, pending={"cmd": "pan", "pan": None})
+    assert r.cmd == "pan"
+    assert c.to_bridge_cmd(r, {"cmd": "pan", "pan": None}) is None
+    assert c.to_bridge_cmd(r, {"cmd": "pan"}) is None
+    assert c.to_bridge_cmd(r, {"cmd": "pan", "pan": "x"}) is None
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan"), "abc", [1], {}])
+def test_angle_never_raises_on_bad_values(bad):
+    """#164: non-integer / non-finite angles are "no angle", never an error."""
+    from brain.reflex import _angle
+
+    assert _angle({"pan": bad}, "pan") is None
+    assert _angle({}, "pan") is None  # missing key: deliberate no-op (no 90)
+    assert _angle(None, "pan") is None

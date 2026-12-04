@@ -47,7 +47,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import Optional, Protocol, runtime_checkable
+from typing import Any, Optional, Protocol, runtime_checkable
 
 # ---------------------------------------------------------------------------
 # FrameSource protocol
@@ -400,7 +400,8 @@ class FrameGrab:
     * **content liveness** -- a source that keeps delivering the *same* frame
       (a stuck camera/encoder repeating its last frame) is reported stale
       after ``stale_after_s`` of no *new* frame: each read is fingerprinted
-      (``bytes(frame)``) and only a frame whose fingerprint differs from the
+      (see :func:`_fingerprint`: the shape plus a copy of a subsampled view,
+      not the whole frame) and only a frame whose fingerprint differs from the
       last *distinct* one resets the frozen clock and grows the ring.
 
     ``frozen_s()`` reports the seconds since the last *distinct* frame (the
@@ -429,7 +430,9 @@ class FrameGrab:
         #   _ts_last_distinct: last frame whose *content* changed (not frozen).
         self._ts_last_delivery: Optional[float] = None
         self._ts_last_distinct: Optional[float] = None
-        self._last_fp: Optional[bytes] = None
+        # (shape, bytes) of the subsampled view for numpy frames; bytes for
+        # encoded blobs. See _fingerprint().
+        self._last_fp: Optional[Any] = None
         self._ring: deque = deque(maxlen=self._ring_size)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -548,12 +551,7 @@ class FrameGrab:
                 # issue #109: fingerprint the content. A repeated (frozen)
                 # frame refreshes the delivery clock but NOT the distinct
                 # clock -- and does not grow the ring with duplicates.
-                # bytes(frame) is a cheap C-level copy for numpy frames;
-                # sources that return an already-encoded blob work too.
-                try:
-                    fp = bytes(frame)
-                except Exception:
-                    fp = None
+                fp = _fingerprint(frame)
                 with self._lock:
                     self._frame = frame
                     self._ts_last_delivery = now
@@ -567,6 +565,40 @@ class FrameGrab:
                         self._ts_last_distinct = now
                         self._ring.append(frame)
             self._stop.wait(self._interval_s)
+
+
+# ---------------------------------------------------------------------------
+# frozen-frame fingerprint (issue #109, #164)
+# ---------------------------------------------------------------------------
+# Sampling stride for the numpy fingerprint. Every 16th pixel in each axis:
+# cheap to copy at 5 Hz on a 512 MB Pi, yet any real change in the scene
+# (motion, light, noise) moves many sampled pixels. Trade-off: a change that
+# touches only un-sampled pixels is treated as a repeat (frozen).
+_FP_STRIDE = 16
+
+
+def _fingerprint(frame: Any) -> Optional[Any]:
+    """A small, comparable fingerprint of ``frame``'s content, or ``None``.
+
+    * numpy-style frame (2-D+): ``(shape, bytes)`` of the subsampled view
+      ``frame[::16, ::16]``. The copy is only the sampled pixels, never the
+      whole frame.
+    * anything else (e.g. an already-encoded ``bytes`` blob): ``bytes(frame)``
+      (a no-copy for ``bytes``).
+    * ``None`` when the frame cannot be fingerprinted (the caller then treats
+      it as distinct -- safe).
+    """
+    try:
+        sub = frame[::_FP_STRIDE, ::_FP_STRIDE]
+    except Exception:
+        try:
+            return bytes(frame)
+        except Exception:
+            return None
+    try:
+        return (tuple(sub.shape), sub.tobytes())
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
