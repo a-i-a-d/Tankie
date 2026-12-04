@@ -124,6 +124,14 @@ log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
 
+# Temp dirs created below are removed by this single EXIT trap. Blocks only
+# assign their variable (TMP, ACLI_TMP); add new ones here rather than setting
+# another `trap ... EXIT`, which would replace this one.
+TMP=""
+ACLI_TMP=""
+cleanup() { rm -rf "${TMP:-}" "${ACLI_TMP:-}"; }
+trap cleanup EXIT
+
 # --- 0. sanity checks -------------------------------------------------------
 [ "$(id -u)" -eq 0 ] || die "Please run as root (sudo bash setup.sh)"
 
@@ -169,7 +177,6 @@ fi
 if [ "${need_download}" -eq 1 ]; then
   log "Downloading mediamtx ${MEDIAMTX_VERSION} (${MEDIAMTX_ARCH})..."
   TMP="$(mktemp -d)"
-  trap 'rm -rf "${TMP}"' EXIT
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL -o "${TMP}/mediamtx.tar.gz" "${MEDIAMTX_URL}"
   else
@@ -235,7 +242,6 @@ if [ -z "${ARDUINO_CLI}" ]; then
   else
     ARDUINO_CLI_URL="https://github.com/arduino/arduino-cli/releases/download/v${ARDUINO_CLI_VERSION}/arduino-cli_${ARDUINO_CLI_VERSION}_${ARDUINO_CLI_ASSET}.tar.gz"
     ACLI_TMP="$(mktemp -d)"
-    trap 'rm -rf "${TMP:-}" "${ACLI_TMP:-}"' EXIT
     DOWNLOADED=0
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL -o "${ACLI_TMP}/arduino-cli.tar.gz" "${ARDUINO_CLI_URL}" && DOWNLOADED=1
