@@ -51,6 +51,7 @@ _ENV_OVERRIDES = {
     "TANKIE_RECORD_HUMAN_MIN_FREE_MB": "record_human_min_free_mb",
     "TANKIE_BRAIN_STATE_FILE": "brain_state_file",
     "TANKIE_PENDING_DRIVE_TTL_S": "pending_drive_ttl_s",
+    "TANKIE_DELIBERATE_MAX_DECISION_AGE_S": "deliberate_max_decision_age_s",
 }
 
 # Keys removed by issue #195 (superseded by the bridge control modes). They are
@@ -67,6 +68,11 @@ HUMAN_MODE_TASK_CHOICES = ("cancel", "pause")
 # the reflex loop (the tank idles). Upper bound: a VLM decision is only a few
 # seconds old when it is useful; 30 s is far beyond any sane drive hold.
 PENDING_DRIVE_TTL_MAX_S = 30.0
+
+# Max decision age (issue #140, fix 1): a VLM proposal whose latency plus the
+# age of the frames it was based on exceeds this is dropped (the slot is
+# cleared). Upper bound: the VLM call timeout (vlm_chat_s, 60 s by default).
+DELIBERATE_MAX_DECISION_AGE_MAX_S = 120.0
 
 # Human-drive recording (issue #196, decision A10: default off). Upper bound
 # on record_human_hz: a sample is one JPEG, so a high rate fills the SD card.
@@ -112,6 +118,7 @@ _SCALAR_FIELDS = (
     "deliberate_hz",
     "deliberate_frames",
     "deliberate_max_frame_age_s",
+    "deliberate_max_decision_age_s",
     "pending_drive_ttl_s",
     "deliberate_system_prompt",
     "deliberate_user_prompt_template",
@@ -189,7 +196,13 @@ class BrainConfig:
     # a frozen camera must not drive a "motion" decision. Must stay below
     # grab_stale_after_s (issue #140): FrameGrab returns no frames at that
     # age, so a larger value here can never trigger (load_config warns).
-    deliberate_max_frame_age_s: float = 2.0
+    # 2.5 s, not 2.0 (issue #140 fix 2): cam_low has ~2 s LL-HLS segments, so
+    # frozen_s() normally climbs to ~2-2.5 s between bursts; 2.0 fired too often.
+    deliberate_max_frame_age_s: float = 2.5
+    # issue #140 (fix 1): a VLM proposal is dropped (slot cleared) when its
+    # decision age -- VLM latency + the frame age when the frames were read --
+    # exceeds this. Stops a late answer driving on very old frames.
+    deliberate_max_decision_age_s: float = 15.0
     # issue #140: a pending *drive* older than this (seconds, monotonic clock
     # from the slot's set()) is expired by the reflex loop, which then idles
     # (drive 0 0). Pan/tilt are one-shot and are not subject to it.
@@ -388,28 +401,37 @@ def _coerce_record_human(values: dict) -> None:
     values["record_human_min_free_mb"] = floor
 
 
-def _coerce_pending_drive_ttl(values: dict) -> None:
-    """Validate ``pending_drive_ttl_s`` in place (issue #140).
+def _coerce_seconds(values: dict, key: str, upper: float) -> None:
+    """Validate a seconds field in place: a finite number in (0, upper].
 
-    Must be a finite number in (0, PENDING_DRIVE_TTL_MAX_S]. Anything else
-    (a string that does not parse, a bool, zero, negative, too large) falls
-    back to the default, with a warning. Zero is rejected: it would expire
-    every drive before it could run.
+    Anything else (a string that does not parse, a bool, zero, negative, too
+    large) falls back to the field's default, with a warning. Zero is rejected:
+    it would expire every drive / drop every decision before it could run.
     """
-    value = values.get("pending_drive_ttl_s")
-    default = BrainConfig().pending_drive_ttl_s
-    ttl = None
+    value = values.get(key)
+    default = getattr(BrainConfig(), key)
+    num = None
     if not isinstance(value, bool):
         try:
-            ttl = float(value)
+            num = float(value)
         except (TypeError, ValueError):
-            ttl = None
-    if ttl is not None and math.isfinite(ttl) and 0.0 < ttl <= PENDING_DRIVE_TTL_MAX_S:
-        values["pending_drive_ttl_s"] = ttl
+            num = None
+    if num is not None and math.isfinite(num) and 0.0 < num <= upper:
+        values[key] = num
         return
-    logger.warning("pending_drive_ttl_s=%r must be in (0, %g] seconds; using %g",
-                   value, PENDING_DRIVE_TTL_MAX_S, default)
-    values["pending_drive_ttl_s"] = default
+    logger.warning("%s=%r must be in (0, %g] seconds; using %g", key, value, upper, default)
+    values[key] = default
+
+
+def _coerce_pending_drive_ttl(values: dict) -> None:
+    """Validate ``pending_drive_ttl_s`` in place (issue #140)."""
+    _coerce_seconds(values, "pending_drive_ttl_s", PENDING_DRIVE_TTL_MAX_S)
+
+
+def _coerce_deliberate_max_decision_age(values: dict) -> None:
+    """Validate ``deliberate_max_decision_age_s`` in place (issue #140, fix 1)."""
+    _coerce_seconds(values, "deliberate_max_decision_age_s",
+                    DELIBERATE_MAX_DECISION_AGE_MAX_S)
 
 
 def _warn_if_frame_age_guard_unreachable(values: dict) -> None:
@@ -512,6 +534,7 @@ def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -
     _coerce_record_human(values)
     _coerce_brain_state_file(values)
     _coerce_pending_drive_ttl(values)
+    _coerce_deliberate_max_decision_age(values)
     _warn_if_frame_age_guard_unreachable(values)
 
     return BrainConfig(

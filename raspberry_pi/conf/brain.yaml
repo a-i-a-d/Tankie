@@ -35,7 +35,16 @@ deliberate_frames: 4
 # a frozen camera must not drive a "motion" decision. Keep it below
 # grab_stale_after_s (issue #140): FrameGrab already reports no frames at that
 # age, so a value at or above it can never trigger (the brain logs a warning).
-deliberate_max_frame_age_s: 2.0
+# 2.5 (issue #140): cam_low has ~2 s LL-HLS segments, so frozen_s() normally
+# climbs to ~2-2.5 s between bursts. Check frozen_s on the tank (Brain.state()
+# liveness.frame_frozen_s) and raise this a little if the guard fires too often.
+deliberate_max_frame_age_s: 2.5
+# issue #140: a VLM proposal is dropped (the pending slot is cleared, so the
+# tank idles) when its decision age exceeds this: the VLM latency plus the age
+# of the frames it was based on. A ~7 s warm call with ~2 s frames is ~9 s, so
+# 15 s keeps normal answers and drops late ones (the VLM timeout is 60 s).
+# Must be > 0 and <= 120. Env: TANKIE_DELIBERATE_MAX_DECISION_AGE_S.
+deliberate_max_decision_age_s: 15.0
 # A2 (#81): the VLM prompts are fully configurable — edit here to change
 # the phrasing without touching code. {task}, {state} and {frame_age} are
 # the only placeholders in the user template (all always provided).

@@ -294,8 +294,8 @@ class _Chat:
 
 def test_frame_age_guard_triggers_with_the_shipped_defaults():
     cfg = BrainConfig()
-    # A frame frozen 2.5 s: older than the guard, but still delivered by FrameGrab.
-    grabber = _FrozenGrabber(frozen_age=2.5, stale_after_s=cfg.grab_stale_after_s)
+    # A frame frozen 2.8 s: older than the guard (2.5 s), but still delivered by FrameGrab.
+    grabber = _FrozenGrabber(frozen_age=2.8, stale_after_s=cfg.grab_stale_after_s)
     chat = _Chat()
     slot = PendingAction(clock=FakeClock())
     slot.set(DRIVE_40)
@@ -392,7 +392,7 @@ def test_frame_age_warning_when_equal_to_the_stale_threshold(tmp_path, caplog):
 
 def test_no_frame_age_warning_with_the_shipped_values(tmp_path, caplog):
     y = tmp_path / "brain.yaml"
-    y.write_text("deliberate_max_frame_age_s: 2.0\ngrab_stale_after_s: 3.0\n")
+    y.write_text("deliberate_max_frame_age_s: 2.5\ngrab_stale_after_s: 3.0\n")
     with caplog.at_level(logging.WARNING, logger="brain.config"):
         load_config(path=y, env={})
     assert not any("can never trigger" in r.getMessage() for r in caplog.records)
@@ -402,7 +402,7 @@ def test_shipped_brain_yaml_has_the_new_defaults_and_no_frame_age_warning(caplog
     with caplog.at_level(logging.WARNING, logger="brain.config"):
         c = load_config(env={})   # the repo's conf/brain.yaml
     assert c.pending_drive_ttl_s == 2.0
-    assert c.deliberate_max_frame_age_s == 2.0
+    assert c.deliberate_max_frame_age_s == 2.5
     assert not any("can never trigger" in r.getMessage() for r in caplog.records)
 
 
@@ -426,3 +426,241 @@ def test_live_state_shows_pending_action_and_its_age(tmp_path):
     assert state["pending_action"]["action"]["cmd"] == "drive"
     assert state["pending_action"]["age_s"] == pytest.approx(1.5)
     assert state["config"]["pending_drive_ttl_s"] == 2.0
+
+
+# ===========================================================================
+# Decision age (#140 fix 1): a late VLM answer is dropped, not driven on
+# ===========================================================================
+
+class _SlowChat:
+    """A VLM stand-in that takes ``latency`` seconds on the fake clock."""
+
+    def __init__(self, clock, latency, raw):
+        self._clock = clock
+        self._latency = latency
+        self._raw = raw
+        self.calls = 0
+
+    def chat(self, messages, images_b64=None, task=""):
+        self.calls += 1
+        self._clock.advance(self._latency)
+        return {"ok": True, "raw": self._raw}
+
+
+class _NoAgeGrabber:
+    """A grabber without frozen-detection: the frame age is unknown."""
+
+    def __init__(self):
+        self.frames = [_frame()]
+
+    def read_sequence(self, n=4):
+        return list(self.frames)
+
+    def read_latest(self):
+        return self.frames[-1]
+
+
+DRIVE_RAW = ('{"intent": "find", "cmd": "drive", "speed": 30, "steer": 0, '
+             '"pan": null, "tilt": null, "say": "", "reason": "fwd"}')
+PAN_RAW = ('{"intent": "find", "cmd": "pan", "speed": 0, "steer": 0, '
+           '"pan": 45, "tilt": null, "say": "", "reason": "look"}')
+
+
+def _decision_loop(clock, *, latency, raw=DRIVE_RAW, grabber=None, max_age=15.0):
+    slot = PendingAction(clock=clock)
+    slot.set(DRIVE_40)                         # an older drive still in the slot
+    chat = _SlowChat(clock, latency, raw)
+    loop = DeliberationLoop(
+        grabber if grabber is not None else _FrozenGrabber(frozen_age=2.0, stale_after_s=3.0),
+        chat, slot, _Tasks(), max_frame_age_s=2.5, max_decision_age_s=max_age,
+        clock=clock)
+    return loop, slot, chat
+
+
+def test_decision_over_the_limit_is_dropped_and_the_slot_cleared():
+    """latency 14 s + frames 2 s old = 16 s > 15 s: the answer is not used."""
+    clock = FakeClock()
+    loop, slot, chat = _decision_loop(clock, latency=14.0)
+    loop._tick()
+    assert chat.calls == 1                     # the VLM was called...
+    assert slot.get() is None                  # ...but its late drive never lands
+    d = loop.last_decision
+    assert d["ok"] is False
+    assert d["action"] is None
+    assert d["error"] == "decision too old (16.0 s)"
+    assert loop.valid_actions == 0
+
+
+def test_decision_just_under_the_limit_is_kept():
+    """latency 12 s + frames 2 s old = 14 s < 15 s: a normal answer is kept."""
+    clock = FakeClock()
+    loop, slot, _ = _decision_loop(clock, latency=12.0)
+    loop._tick()
+    assert slot.get()["cmd"] == "drive"
+    assert slot.get()["speed"] == 30           # the new decision, not DRIVE_40
+    assert loop.last_decision["ok"] is True
+
+
+def test_decision_exactly_at_the_limit_is_kept():
+    """Expiry is strictly 'older than': 13 + 2 = 15 s is still kept."""
+    clock = FakeClock()
+    loop, slot, _ = _decision_loop(clock, latency=13.0)
+    loop._tick()
+    assert slot.get()["speed"] == 30
+
+
+def test_frame_age_counts_toward_the_limit_not_only_latency():
+    """Latency alone (14.9 s) is under 15 s; with 2 s of frame age it is not."""
+    clock = FakeClock()
+    loop, slot, _ = _decision_loop(clock, latency=14.9)
+    loop._tick()
+    assert slot.get() is None
+
+
+def test_missing_frame_age_uses_latency_alone():
+    clock = FakeClock()
+    kept, slot_kept, _ = _decision_loop(clock, latency=14.9, grabber=_NoAgeGrabber())
+    kept._tick()
+    assert slot_kept.get()["speed"] == 30
+    dropped, slot_dropped, _ = _decision_loop(FakeClock(), latency=15.1,
+                                              grabber=_NoAgeGrabber())
+    dropped._tick()
+    assert slot_dropped.get() is None
+    assert dropped.last_decision["error"] == "decision too old (15.1 s)"
+
+
+def test_a_late_pan_is_dropped_too():
+    clock = FakeClock()
+    loop, slot, _ = _decision_loop(clock, latency=14.0, raw=PAN_RAW)
+    loop._tick()
+    assert slot.get() is None
+    assert loop.last_decision["ok"] is False
+
+
+def test_too_old_decision_drop_is_logged_once_per_window(caplog):
+    """Two drops in the same window log once; a drop after the window logs again.
+
+    The drops are driven through _drop_stale_decision with the clock held still:
+    a real VLM call advances the clock by its own latency, so two real drops are
+    never close together in time.
+    """
+    clock = FakeClock()
+    loop, slot, _ = _decision_loop(clock, latency=14.0)
+    with caplog.at_level(logging.INFO, logger="brain.deliberate"):
+        loop._drop_stale_decision(latency_s=14.0, decision_age_s=16.0)
+        loop._drop_stale_decision(latency_s=14.0, decision_age_s=16.0)  # same instant
+        assert len([r for r in caplog.records if "too old" in r.getMessage()]) == 1
+        clock.advance(10.0)
+        loop._drop_stale_decision(latency_s=14.0, decision_age_s=16.0)
+        assert len([r for r in caplog.records if "too old" in r.getMessage()]) == 2
+    assert slot.get() is None
+
+
+# --- config: deliberate_max_decision_age_s -----------------------------------
+
+def test_config_decision_age_default_and_shipped_value():
+    assert BrainConfig().deliberate_max_decision_age_s == 15.0
+    assert load_config(env={}).deliberate_max_decision_age_s == 15.0
+
+
+def test_config_decision_age_from_yaml_and_env(tmp_path):
+    y = tmp_path / "brain.yaml"
+    y.write_text("deliberate_max_decision_age_s: 20\n")
+    assert load_config(path=y, env={}).deliberate_max_decision_age_s == 20.0
+    assert load_config(path=y, env={"TANKIE_DELIBERATE_MAX_DECISION_AGE_S": "9"}
+                       ).deliberate_max_decision_age_s == 9.0
+
+
+def test_config_decision_age_upper_bound_is_accepted(tmp_path):
+    y = tmp_path / "brain.yaml"
+    y.write_text("deliberate_max_decision_age_s: 120\n")
+    assert load_config(path=y, env={}).deliberate_max_decision_age_s == 120.0
+
+
+@pytest.mark.parametrize("bad", ["0", "-3", "121", "abc", "nan", "inf", "true"])
+def test_config_decision_age_invalid_env_falls_back_with_a_warning(tmp_path, caplog, bad):
+    y = tmp_path / "brain.yaml"
+    y.write_text("")
+    with caplog.at_level(logging.WARNING, logger="brain.config"):
+        c = load_config(path=y, env={"TANKIE_DELIBERATE_MAX_DECISION_AGE_S": bad})
+    assert c.deliberate_max_decision_age_s == 15.0
+    assert any("deliberate_max_decision_age_s" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("bad", ["0", "-3", "121", ".nan", "true"])
+def test_config_decision_age_invalid_yaml_falls_back_with_a_warning(tmp_path, caplog, bad):
+    y = tmp_path / "brain.yaml"
+    y.write_text(f"deliberate_max_decision_age_s: {bad}\n")
+    with caplog.at_level(logging.WARNING, logger="brain.config"):
+        c = load_config(path=y, env={})
+    assert c.deliberate_max_decision_age_s == 15.0
+    assert any("deliberate_max_decision_age_s" in r.getMessage() for r in caplog.records)
+
+
+# ===========================================================================
+# Fix 3: the TTL is wired by Brain, and a missing snapshot is loud
+# ===========================================================================
+
+def test_brain_wires_the_pending_ttl_into_the_reflex_loop(tmp_path):
+    from brain.brain import Brain
+    from brain.task_queue import TaskQueue
+    from test_live_state import FakeBridge as LBridge
+    from test_live_state import FakeDeliberation
+    from test_live_state import FakeGrabber as LGrab
+    from test_live_state import FakeLocalAI as LLocal
+    from test_live_state import _cfg
+
+    clock = FakeClock()
+    slot = PendingAction(clock=clock)
+    cfg = _cfg(tmp_path, pending_drive_ttl_s=3.5)
+    brain = Brain(cfg, bridge=LBridge(), grabber=LGrab(), localai=LLocal(),
+                  deliberation_loop=FakeDeliberation(None), task_queue=TaskQueue(),
+                  pending_action=slot)
+    reflex = brain._reflex
+    assert reflex is not None
+    assert reflex._pending_snapshot is not None      # the age is available
+    assert reflex._pending_ttl_s == 3.5              # and it is the configured TTL
+    # the wiring is live: a drive older than 3.5 s is expired by the reflex loop
+    slot.set(DRIVE_40)
+    clock.advance(3.6)
+    assert reflex._pending_fresh() is None
+    assert slot.get() is None
+
+
+def test_brain_wires_the_decision_age_into_the_deliberation_loop(tmp_path):
+    from brain.brain import Brain
+    from brain.task_queue import TaskQueue
+    from test_live_state import FakeBridge as LBridge
+    from test_live_state import FakeGrabber as LGrab
+    from test_live_state import FakeLocalAI as LLocal
+    from test_live_state import _cfg
+
+    # no deliberation_loop fake: the real loop must be built from the config
+    brain = Brain(_cfg(tmp_path, deliberate_max_decision_age_s=11.0),
+                  bridge=LBridge(), grabber=LGrab(), localai=LLocal(),
+                  task_queue=TaskQueue(), pending_action=PendingAction())
+    assert brain._deliberation is not None
+    assert brain._deliberation._max_decision_age_s == 11.0
+
+
+def test_reflex_warns_when_a_pending_source_has_no_snapshot(caplog):
+    with caplog.at_level(logging.WARNING, logger="brain.reflex"):
+        ReflexLoop(FakeGrabber(_frame()), FakeLocalAI(), ReflexController(), FakeBridge(),
+                   pending_action=lambda: None, hz=100)
+    assert any("NOT enforced" in r.getMessage() for r in caplog.records)
+
+
+def test_reflex_does_not_warn_when_the_snapshot_is_given(caplog):
+    from brain.pending_action import PendingAction as PA
+    slot = PA(clock=FakeClock())
+    with caplog.at_level(logging.WARNING, logger="brain.reflex"):
+        ReflexLoop(FakeGrabber(_frame()), FakeLocalAI(), ReflexController(), FakeBridge(),
+                   pending_action=slot.get, pending_snapshot=slot.snapshot, hz=100)
+    assert not any("NOT enforced" in r.getMessage() for r in caplog.records)
+
+
+def test_reflex_does_not_warn_without_any_pending_source(caplog):
+    with caplog.at_level(logging.WARNING, logger="brain.reflex"):
+        ReflexLoop(FakeGrabber(_frame()), FakeLocalAI(), ReflexController(), FakeBridge(),
+                   hz=100)
+    assert not any("NOT enforced" in r.getMessage() for r in caplog.records)

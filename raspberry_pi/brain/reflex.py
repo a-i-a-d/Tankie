@@ -393,6 +393,11 @@ class ReflexLoop:
         # it the age is unknown and the TTL is not applied (unit-test fakes).
         self._pending_snapshot = pending_snapshot
         self._pending_ttl_s = float(pending_ttl_s)
+        if pending_action is not None and pending_snapshot is None:
+            # issue #140 (fix 3): a caller that gives only the get() callable
+            # silently loses the TTL; say so once, at construction.
+            logger.warning("reflex: no pending_snapshot given; the pending drive TTL "
+                           "(%.1f s) is NOT enforced", self._pending_ttl_s)
         self._clock = clock
         self._last_expiry_log: Optional[float] = None
         # #101: consume-once hook — clears the pending slot after a one-shot

@@ -906,16 +906,16 @@ def test_deliberation_loop_skips_vlm_when_frame_frozen():
     the threshold -- and the pending slot is cleared (a stale action must not
     keep the tank moving).
     """
-    # 2.5 s: past the frame-age threshold (2.0 s, the new default) but not yet
+    # 2.8 s: past the frame-age threshold (2.5 s, the new default) but not yet
     # stale for FrameGrab (3.0 s), so the frames still arrive and this guard,
     # not the empty-frames path, is what skips the call.
-    grabber = FrozenFakeGrabber(frozen_age=2.5)
+    grabber = FrozenFakeGrabber(frozen_age=2.8)
     localai = FakeLocalAI()
     pa = PendingAction()
     pa.set(json.loads(_action_json(speed=30)))  # stale action from before the freeze
     tq = FakeTaskQueue(task="navigate to the flag")
     loop = DeliberationLoop(
-        grabber, localai, pa, tq, frames=4, hz=100, max_frame_age_s=2.0
+        grabber, localai, pa, tq, frames=4, hz=100, max_frame_age_s=2.5
     )
     loop.start()
     try:
@@ -991,9 +991,9 @@ def test_deliberation_loop_max_frame_age_configurable():
 
 
 def test_config_deliberate_max_frame_age_s_default():
-    """deliberate_max_frame_age_s defaults to 2.0 (issue #109; #140: below stale)."""
+    """deliberate_max_frame_age_s defaults to 2.5 (issue #109; #140: below stale)."""
     c = BrainConfig()
-    assert c.deliberate_max_frame_age_s == 2.0
+    assert c.deliberate_max_frame_age_s == 2.5
     assert c.deliberate_max_frame_age_s < c.grab_stale_after_s
 
 

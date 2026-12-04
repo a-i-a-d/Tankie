@@ -306,6 +306,8 @@ class Brain:
                 # issue #109: skip the VLM call when the newest distinct
                 # frame is older than this (frozen camera = no motion call).
                 max_frame_age_s=self._cfg.deliberate_max_frame_age_s,
+                # issue #140 (fix 1): drop a proposal whose decision age is too old.
+                max_decision_age_s=self._cfg.deliberate_max_decision_age_s,
                 modes=self._modes,
                 # #210: publish the state soon after each VLM decision.
                 on_decision=self._mark_state_dirty,

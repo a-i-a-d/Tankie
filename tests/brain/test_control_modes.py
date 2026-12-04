@@ -381,6 +381,7 @@ def test_code_mode_reply_is_quiet_and_pauses_until_next_read(caplog):
     bridge = FakeStateBridge(state_reply("ai"))
     bridge.drive_reply = {"ok": False, "error": "drive is in human mode", "code": "mode"}
     loop, _ = _reflex(bridge, _monitor(bridge), _Pending(dict(DRIVE_40, reason="go")))
+    caplog.clear()                           # #140: ignore the construction-time TTL warning
     loop._tick()                             # the send is rejected by the bridge
     assert bridge.sent == [DRIVE_40]
     with caplog.at_level(logging.DEBUG):
