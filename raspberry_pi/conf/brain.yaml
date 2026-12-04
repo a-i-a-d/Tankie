@@ -107,6 +107,19 @@ data_log_dir: /var/lib/tankie/brain
 data_log_max_mb: 10
 data_log_keep: 5
 
+# --- human-drive recording (#196, decision A10: off by default) ---
+# While true AND drive mode is human, the brain stores a camera frame (JPEG)
+# plus the human's speed/steer/pan/tilt at record_human_hz, in
+# <data_log_dir>/human_drive.jsonl (frames in <data_log_dir>/human_drive_frames/).
+# Idle samples are skipped. Recording stops (no rotation) at record_human_max_mb.
+# It stores camera frames: enable it only where that is acceptable.
+# Env: TANKIE_RECORD_HUMAN_DRIVE / TANKIE_RECORD_HUMAN_HZ / TANKIE_RECORD_HUMAN_MAX_MB.
+record_human_drive: false
+record_human_hz: 2
+record_human_max_mb: 500
+# Recording pauses while the disk has less free space than this (MB).
+record_human_min_free_mb: 200
+
 # --- MCP (#69 D: MCP server on the Pi, Phase 3) ---
 mcp_port: 9000
 

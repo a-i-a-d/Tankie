@@ -70,6 +70,101 @@ journalctl -u tankie-brain -f         # logs
 Install details, start/stop and the startup rules are in
 [raspberry_pi/README.md](../raspberry_pi/README.md#ai-brain-service-issue-191).
 
+## Recording human driving (issue #196)
+
+Off by default (decision A10 in #187). When it is on, the brain stores training
+data while a person drives: a camera frame and the human's command, sampled
+while drive mode is `human`. The brain is paused in that mode, so it never sends
+or decides anything during recording.
+
+**Privacy:** the recording stores camera frames. These can show people, rooms
+and private places. Turn it on only where that is acceptable, and delete the
+files when you no longer need them.
+
+**How to enable it** (in `/etc/tankie/brain.yaml` on the Pi, then
+`sudo systemctl restart tankie-brain`, or with the env vars):
+
+| key | env var | default | meaning |
+|---|---|---|---|
+| `record_human_drive` | `TANKIE_RECORD_HUMAN_DRIVE` | `false` | master switch |
+| `record_human_hz` | `TANKIE_RECORD_HUMAN_HZ` | `2` | samples per second while recording (0 < hz <= 10) |
+| `record_human_max_mb` | `TANKIE_RECORD_HUMAN_MAX_MB` | `500` | size limit for the files, in MB (>= 1) |
+| `record_human_min_free_mb` | `TANKIE_RECORD_HUMAN_MIN_FREE_MB` | `200` | recording pauses while the disk has less free space than this, in MB (>= 0; 0 turns the check off) |
+
+A value out of range, or a non-boolean `record_human_drive`, falls back to the
+default with a warning in the log. A non-boolean `record_human_drive` (for
+example `maybe`) means off.
+
+**Where the files go:** in `data_log_dir` (default `/var/lib/tankie/brain`),
+next to the AI data log:
+
+- `human_drive.jsonl`: one JSON object per line (the format below).
+- `human_drive_frames/<name>.jpg`: the frame each line refers to. JPEG, scaled
+  to at most 480 px wide, quality 75.
+
+**Permissions:** camera frames are private. `human_drive_frames/` is created
+as mode `0700` (and tightened if it already exists wider), and the JSONL and
+frame files are `0600`, so only the brain's user can read them. The parent
+`data_log_dir` is not changed.
+
+**Line format** (`HumanDriveSample` in `raspberry_pi/brain/schemas.py`; unknown
+keys are rejected):
+
+```json
+{"ts": "2026-12-04T12:00:00.123456Z", "frame": "1765000000123-1a2b3c4d.jpg",
+ "speed": 30, "steer": -12, "pan": 90, "tilt": 70,
+ "drive_mode": "human", "camera_mode": "human", "maintenance": false}
+```
+
+- `ts`: UTC time of the sample.
+- `frame`: a bare file name inside `human_drive_frames/`.
+- `speed`, `steer`: the last values the ESP reported (`-255..255`); `null` if
+  not reported yet. These are what the human commanded, as applied by the tank.
+- `pan`, `tilt`: camera angles (`0..180`); `null` if unknown.
+- `drive_mode`, `camera_mode`, `maintenance`: the bridge control modes at that
+  moment.
+
+**What is recorded:** a sample is kept only when the tank is moving (`speed` or
+`steer` non-zero), or the camera moved since the previous human sample. Idle
+samples (tank stopped, camera at rest) are skipped, to save space.
+
+**Label freshness:** `speed` and `steer` come from the bridge's last report of
+the ESP, which lags by up to about 1 s (the ESP reports at 1 Hz and on change),
+and which is not cleared when the link drops. So the recorder:
+
+- records nothing while the bridge reports `link_up: false`;
+- records nothing for 1 s after drive first reads `human` (the AI's last speed
+  may still be in the report then). The window restarts for each human session.
+
+A sample's `speed`/`steer` can therefore be up to about 1 s behind the frame.
+
+**Limits and failures:**
+
+- **Size:** `record_human_max_mb` caps the JSONL file plus the frames. At the
+  limit, recording **stops and does not rotate or delete**; it logs one warning.
+  To record again, move the files away or raise the limit, and restart the
+  brain. The count includes the files already there at start, so a restart does
+  not reset the budget.
+- **Free space:** the disk's free space is measured every 10 s. Below
+  `record_human_min_free_mb` recording **pauses** (no frame is grabbed or
+  encoded) and resumes by itself when space is back. Each pause and resume is
+  logged once. This protects the SD card, which the state files and logs share.
+- **Write errors** (disk full, permission error): the sample is dropped, the
+  partial frame is removed, and recording **backs off for 30 s** (no retry, no
+  re-encode in between). The error is logged at most once a minute.
+- **Camera or encode errors** (camera missing): the sample is skipped, the
+  error is logged at most once a minute, and recording goes on.
+- **Leaving human mode** stops recording on the next sample tick (at most one
+  tick, 0.5 s at 2 Hz, plus the mode poll interval).
+- **Status:** `Brain.state()` (the MCP `state()` tool) reports `human_recording`
+  (enabled, recording, paused for low space, back-off, samples, skipped
+  counts, write errors, bytes used against the limit). `brain_cli state` does not show it yet.
+
+**Not yet:** the bridge's `last_command` does not carry its source (`src`), so
+the recording uses the ESP's `last_state` values. Adding `src` to
+`last_command` would let the recording tell human from AI commands directly; it
+is a follow-up that touches the bridge.
+
 ## Configuration (issue #16)
 
 No network endpoints are hard-coded in the AI code.

@@ -167,6 +167,29 @@ class TankState(_Strict):
     updated_at: Optional[datetime] = None
 
 
+class HumanDriveSample(_Strict):
+    """One human-drive recording sample: a line of ``human_drive.jsonl`` (#196).
+
+    The brain writes one per kept sample while ``record_human_drive`` is on and
+    drive mode is ``human``. ``frame`` is the JPEG's file name inside
+    ``human_drive_frames/`` next to the JSONL file (a bare name, never a path).
+    ``speed``/``steer`` are the ESP's last reported values (``last_state``), i.e.
+    what the human commanded as the bridge applied it; ``pan``/``tilt`` are the
+    camera angles (0..180). ``drive_mode``/``camera_mode``/``maintenance`` are
+    the bridge control modes at that moment.
+    """
+
+    ts: datetime
+    frame: str = Field(pattern=r"^[A-Za-z0-9_.-]+\.jpg$", max_length=128)
+    speed: Optional[int] = Field(default=None, ge=-255, le=255)
+    steer: Optional[int] = Field(default=None, ge=-255, le=255)
+    pan: Optional[int] = Field(default=None, ge=0, le=180)
+    tilt: Optional[int] = Field(default=None, ge=0, le=180)
+    drive_mode: str
+    camera_mode: Optional[str] = None
+    maintenance: bool = False
+
+
 class DataLogRecord(_Strict):
     """One full deliberation+reflex cycle — a single data-log line.
 

@@ -71,6 +71,18 @@ regardless of where pytest is invoked from.
   the switch to human, no stale pending after returning to ai, `state()` and
   `brain_cli state` show the modes; the `human_mode_task` key (default, env,
   invalid value).
+- `human_record` (#196) — optional recording of human driving (off by default,
+  decision A10): the `record_human_drive` / `record_human_hz` /
+  `record_human_max_mb` keys (default, env, invalid values); recording only with
+  the setting on and drive `human`; the sampling rule (idle skipped); no bridge
+  command and no VLM call while recording; the size limit (stop, no rotation,
+  bytes already on disk count); write, grab and encode failures handled and
+  logged at a limited rate; the `HumanDriveSample` schema round trip; the Brain
+  wiring (built only when on, stopped with the brain, `state()`). Follow-up:
+  the size scan cannot deadlock `start()` (bounded-call test); the free-space
+  floor pauses and resumes; the back-off after a write error; nothing recorded
+  while the link is down or in the 1 s after a switch to human; the 0700/0600
+  file modes; a failing recorder does not stop `Brain.start()`.
 - `frame_grab` (T3, #74) — the non-blocking latest-frame contract:
   `read_latest()` returns the last frame from a fake source, `None` before the
   first frame and after `stale_after_s`; a source that stops producing keeps
