@@ -31,6 +31,17 @@ Protocol (NDJSON, one object per line, 921600 8N1):
                {"cmd":"reboot"}
                 (issue #56: push WiFi config over the serial link, query it,
                  or reboot the ESP on demand)
+
+Client side (Unix socket, one JSON object per line; issue #193):
+  {"cmd":"drive","speed":30,"steer":0,"src":"ui"}   src: brain|ai|ui|cli
+  {"cmd":"control","drive":"ai","camera":"human","src":"ui"}   ui only
+  {"cmd":"maintenance","enabled":true,"src":"ui"}             ui only
+  Drive mode "ai": only brain/ai may drive and stop (the owner rule).
+  Drive mode "human": only ui, and cli while maintenance is on.
+  Camera commands (pan, tilt, ...) follow the camera mode the same way.
+  ui stop while drive mode is ai is the kill switch: stop + drive mode human.
+  A rejected command replies {"ok":false,"error":"...","code":"mode"} and
+  writes nothing to the ESP. See docs/serial-protocol.md.
   ESP → Pi:   {"type":"hello","proto":1,"fw":"v0.1-serial"}
                {"type":"ack","seq":1}
                {"type":"error","seq":2,"code":"range","field":"speed"}
@@ -92,6 +103,16 @@ DEFAULTS = {
     # reflex tick period (10 Hz => 100 ms) so a live brain never trips it;
     # 5000 ms = 50 ticks of margin.
     "command_timeout_ms": 5000,
+    # Issue #193: the same safety net for a drive that came from a human
+    # source (ui, cli). A joystick refreshes its drive several times a
+    # second, so 500 ms of silence means the operator let go (or the link
+    # dropped). Used instead of command_timeout_ms when the active drive's
+    # source class is human.
+    "command_timeout_ms_human": 500,
+    # Issue #193: drive/camera control modes ("ai" | "human") at start, and
+    # the maintenance flag (cli counts as a human source while it is on).
+    "control_start": {"drive": "human", "camera": "human"},
+    "maintenance_start": False,
     "state_file": "/var/lib/tankie/state.json",
     "socket_path": "/run/tankie/bridge.sock",
     "log_level": "INFO",
@@ -136,6 +157,43 @@ def command_src(cmd):
     if not isinstance(src, str) or src not in SRC_CLASS:
         src = "cli"
     return src, SRC_CLASS[src]
+
+
+# Issue #193: control modes. drive and camera are each "ai" or "human".
+CONTROL_MODES = ("ai", "human")
+# Socket commands that only the UI, or cli with maintenance mode on, may send
+# (never AI sources): network setup and reboot of the ESP.
+ADMIN_CMDS = ("set_wifi", "get_wifi", "reboot")
+# Camera commands: gated by the camera mode.
+CAMERA_CMDS = ("pan", "tilt", "pan-rel", "tilt-rel", "center", "sweep")
+
+
+def parse_control_start(cfg):
+    """Validate control_start / maintenance_start (issue #193).
+
+    Returns (control, maintenance). A missing key takes its default (human,
+    False). An invalid value falls back to human / False with a warning, so a
+    typo in the config can never start the bridge in ai mode by accident
+    (unless the value is exactly "ai").
+    """
+    control = {"drive": "human", "camera": "human"}
+    raw = cfg.get("control_start", DEFAULTS["control_start"])
+    if not isinstance(raw, dict):
+        log.warning("control_start must be a mapping (got %r); using human for drive and camera",
+                    raw)
+    else:
+        for role in ("drive", "camera"):
+            if role not in raw:
+                continue
+            if raw[role] in CONTROL_MODES:
+                control[role] = raw[role]
+            else:
+                log.warning("control_start.%s=%r is not ai|human; using human", role, raw[role])
+    maintenance = cfg.get("maintenance_start", False)
+    if not isinstance(maintenance, bool):
+        log.warning("maintenance_start=%r is not true|false; using false", maintenance)
+        maintenance = False
+    return control, maintenance
 
 
 def load_config(path):
@@ -274,6 +332,15 @@ class Bridge:
         # _maybe_rearm_stream() so we only force-push while the ESP is
         # actually missing its streamInfo (e.g. right after its reboot).
         self._esp_has_stream = False
+        # Issue #193: control modes. _control["drive"] is guarded by
+        # _active_drive_lock (the drive check, the _active_drive update and the
+        # drive send form one critical section with a mode switch). _control
+        # ["camera"] and _maintenance are guarded by _mode_lock. Lock order:
+        # _active_drive_lock -> _mode_lock -> _ack_lock/_serial_lock/_write_lock.
+        self._mode_lock = threading.Lock()
+        self._control, self._maintenance = parse_control_start(cfg)
+        # Time of the last "rejected" info log (rate limit, see _reject).
+        self._last_reject_log = float("-inf")
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -283,6 +350,9 @@ class Bridge:
         self._open_serial()
         self._create_socket()
         self.state.update(link_up=True)
+        self._publish_control()
+        log.info("control: drive=%s camera=%s maintenance=%s",
+                 self._control["drive"], self._control["camera"], self._maintenance)
 
         self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self._writer_thread = threading.Thread(target=self._writer_loop, daemon=True)
@@ -342,6 +412,72 @@ class Bridge:
             ser.write(line.encode())
             ser.flush()
         return True
+
+    # -- control modes (issue #193) ------------------------------------------
+    #
+    # Who may control the drive or the camera right now:
+    #   ai mode     -> AI-class sources (brain, ai)
+    #   human mode  -> ui, plus cli while maintenance mode is on
+    # The owner check always runs under the lock that guards the mode it reads
+    # (see __init__). A rejected command returns code=mode and writes nothing.
+
+    def _owns_locked(self, role, src):
+        """May src control role ("drive" or "camera") now? Caller holds _mode_lock
+        (and _active_drive_lock too when role is "drive")."""
+        if self._control[role] == "ai":
+            return SRC_CLASS[src] == "ai"
+        return src == "ui" or (src == "cli" and self._maintenance)
+
+    def _mode_denial_locked(self, role, src, what):
+        """Return the code=mode rejection if src may not <what> now, else None.
+        Same locks as _owns_locked."""
+        if self._owns_locked(role, src):
+            return None
+        mode = self._control[role]
+        msg = "%s is in %s mode; src=%s may not %s" % (role, mode, src, what)
+        if src == "cli" and mode == "human" and not self._maintenance:
+            msg += " (maintenance mode is off)"
+        return self._reject(msg)
+
+    def _reject(self, msg):
+        """Build the reply for a rejected command (issue #193). Logged at info
+        but at most once a second: the brain may retry at 10 Hz."""
+        now = time.monotonic()
+        if now - self._last_reject_log >= 1.0:
+            self._last_reject_log = now
+            log.info("rejected: %s", msg)
+        else:
+            log.debug("rejected: %s", msg)
+        return {"ok": False, "error": msg, "code": "mode"}
+
+    def _publish_control(self):
+        """Write control + maintenance to the state store; return the control dict.
+
+        The snapshot and the write happen under the mode locks, so a later
+        publish can never be overwritten by an earlier one.
+        """
+        with self._active_drive_lock:
+            with self._mode_lock:
+                control = dict(self._control)
+                self.state.update(control=control, maintenance=self._maintenance)
+        return control
+
+    def _stop_for_mode_change(self, change):
+        """Run a mode change and, if it needs one, stop the motors (issue #193).
+
+        ``change()`` runs under _active_drive_lock, applies the new mode and
+        returns True when the motors must stop. Then _active_drive is cleared
+        and one stop is written under the same lock, so no keep-alive and no
+        drive can be written after it. The ack is awaited after the lock is
+        released. Returns the ack result, or None when no stop was needed.
+        """
+        with self._cmd_waiter("stop") as (cid, waiter):
+            with self._active_drive_lock:
+                if not change():
+                    return None
+                self._active_drive = None
+                sent = self._send_line({"cmd": "stop", "id": cid})
+            return self._ack_result("stop", sent, waiter)
 
     # -- autonomous drive profile (issue #31) --------------------------------
     #
@@ -471,8 +607,10 @@ class Bridge:
         re-sending the last non-zero ``drive`` forever (re-arming the ESP
         1000 ms watchdog on every send), and the tank would drive
         indefinitely. This makes the bridge itself a safety net: no new
-        ``drive`` command within ``command_timeout_ms`` => clear the active
-        drive and send one stop.
+        ``drive`` command within the timeout => clear the active drive and send
+        one stop. The timeout is ``command_timeout_ms`` for an AI drive and
+        ``command_timeout_ms_human`` (500 ms) for a human drive (issue #193).
+        These automatic stops stay on in every mode: they are failsafes.
 
         A live brain sends ``drive`` every reflex tick (10 Hz => 100 ms), far
         inside the timeout, so normal operation is unaffected. The clear +
@@ -481,7 +619,6 @@ class Bridge:
         issued after we've stopped (client re-issued a command) — both
         correct.
         """
-        timeout_ms = int(self.cfg.get("command_timeout_ms", 5000))
         now_ms = int(time.time() * 1000)
         with self._active_drive_lock:
             drive = self._active_drive
@@ -489,6 +626,13 @@ class Bridge:
                 return
             if int(drive.get("speed", 0)) == 0 and int(drive.get("steer", 0)) == 0:
                 return  # already stopped — nothing to time out
+            # Issue #193: a drive from a human source (ui, cli) uses the shorter
+            # human timeout. Only "human" gets it; a drive without a class
+            # keeps the AI timeout (dispatch always sets the class).
+            if drive.get("class") == "human":
+                timeout_ms = int(self.cfg.get("command_timeout_ms_human", 500))
+            else:
+                timeout_ms = int(self.cfg.get("command_timeout_ms", 5000))
             if now_ms - self._last_cmd_ms <= timeout_ms:
                 return  # still fresh — the client is alive
             self._active_drive = None
@@ -497,9 +641,9 @@ class Bridge:
                 self._send_line({"cmd": "drive", "speed": 0, "steer": 0})
             except Exception as e:
                 log.error("command-timeout stop send failed: %s", e)
-        log.warning("command timeout: no drive command for %d ms — "
-                    "cleared active drive and sent stop (issue #98)",
-                    stale_ms)
+        log.warning("command timeout: no drive command for %d ms (limit %d ms, "
+                    "%s source) — cleared active drive and sent stop (issue #98, #193)",
+                    stale_ms, timeout_ms, drive.get("class", "ai"))
         self.state.update(command_timeout_fired=True)
 
     def _writer_loop(self):
@@ -731,8 +875,13 @@ class Bridge:
         finally:
             conn.close()
 
-    def _send_cmd(self, cmd_name, payload):
-        """Send a firmware-acked command and wait for its own reply (issue #137).
+    def _send_cmd(self, cmd_name, payload, src, last_command):
+        """Send a firmware-acked camera command and wait for its own reply (issue #137).
+
+        Issue #193: src must own the camera (camera mode). The check, the
+        last_command update and the write run under _mode_lock, so a camera
+        mode switch cannot land between them. A rejected command writes nothing
+        and leaves last_command alone.
 
         The line carries a fresh integer "id"; only the ESP reply echoing that
         id can resolve the wait. The waiter is registered before the write, so
@@ -740,8 +889,55 @@ class Bridge:
         so a late reply after a timeout is ignored.
         """
         with self._cmd_waiter(cmd_name) as (cid, waiter):
-            sent = self._send_line(dict(payload, id=cid))
+            with self._mode_lock:
+                denial = self._mode_denial_locked("camera", src, cmd_name)
+                if denial is not None:
+                    return denial
+                self.state.update(last_command=last_command)
+                sent = self._send_line(dict(payload, id=cid))
             return self._ack_result(cmd_name, sent, waiter)
+
+    def _admin_cmd(self, c, cmd):
+        """set_wifi / get_wifi / reboot (issue #56). Caller holds _mode_lock
+        and has checked the source (issue #193).
+
+        These are not acked by the firmware: they keep their fire-and-forget
+        replies. set_wifi and reboot deliberately reboot the ESP.
+        """
+        if c == "set_wifi":
+            # Issue #56: push the WiFi config over the serial link. The ESP
+            # validates + stores it in the EEPROM sector and reboots to apply.
+            # Tolerate the expected link drop (the ESP reboots); the reader
+            # re-establishes on the next hello handshake.
+            payload = {"cmd": "set_wifi"}
+            if cmd.get("reset") is True:
+                payload["reset"] = True
+            else:
+                if not cmd.get("ssid"):
+                    return {"error": "set_wifi requires a non-empty ssid (or reset:true)"}
+                payload["ssid"] = cmd["ssid"]
+                if cmd.get("pass") is not None:
+                    payload["pass"] = cmd["pass"]
+                if cmd.get("ip") is not None:
+                    payload["ip"] = cmd["ip"]
+                if cmd.get("gateway") is not None:
+                    payload["gateway"] = cmd["gateway"]
+            self._send_line(payload)
+            self.state.update(last_command={"cmd": "set_wifi", "reset": cmd.get("reset", False)})
+            return {"ok": True, "note": "config stored — ESP will reboot to apply (link drops briefly)"}
+
+        if c == "get_wifi":
+            # Issue #56: query the current WiFi state (ssid/mode/ip, no password).
+            self._send_line({"cmd": "get_wifi"})
+            self.state.update(last_command={"cmd": "get_wifi"})
+            return {"ok": True, "note": "response arrives as a wifi line in the state stream"}
+
+        # reboot
+        # Issue #56: reboot the ESP on demand (a Pi-only agent can restart
+        # the tank without power-cycling). Tolerate the expected link drop.
+        self._send_line({"cmd": "reboot"})
+        self.state.update(last_command={"cmd": "reboot"})
+        return {"ok": True, "note": "ESP will reboot (link drops briefly)"}
 
     @contextlib.contextmanager
     def _cmd_waiter(self, cmd_name):
@@ -797,6 +993,10 @@ class Bridge:
         tilt-rel/center/sweep/stop) the reply is only ok:true once the ESP
         has confirmed the command (ack) — a closed serial link or an ESP
         error (e.g. out-of-range) yields ok:false with an error.
+
+        Issue #193: the src tag decides who may control. A rejected command
+        replies ok:false with code "mode", writes nothing to the ESP and does
+        not touch last_command.
         """
         c = cmd.get("cmd")
         # Issue #192: the src tag picks the speed profile and goes to the debug
@@ -822,10 +1022,18 @@ class Bridge:
                 # ack wait happens after the lock is released, so the
                 # keep-alive is never blocked for up to ack_timeout_ms.
                 with self._active_drive_lock:
+                    # Issue #193: the owner check is in the same critical
+                    # section as the store and the send, so a mode switch
+                    # (which takes _active_drive_lock) cannot land in between.
+                    with self._mode_lock:
+                        denial = self._mode_denial_locked("drive", src, "drive")
+                    if denial is not None:
+                        return denial
                     if speed == 0 and steer == 0:
                         self._active_drive = None
                     else:
-                        self._active_drive = {"speed": speed, "steer": steer}
+                        self._active_drive = {"speed": speed, "steer": steer,
+                                              "src": src, "class": src_class}
                     # Issue #98: a `drive` command is proof the client is
                     # alive — refresh the freshness timestamp (read by
                     # _writer_loop).
@@ -848,27 +1056,26 @@ class Bridge:
 
         elif c == "pan":
             angle = int(cmd.get("angle", 90))
-            self.state.update(last_command={"cmd": "pan", "angle": angle})
-            return self._send_cmd("pan", {"cmd": "pan", "angle": angle})
+            return self._send_cmd("pan", {"cmd": "pan", "angle": angle}, src,
+                                  {"cmd": "pan", "angle": angle})
 
         elif c == "tilt":
             angle = int(cmd.get("angle", 90))
-            self.state.update(last_command={"cmd": "tilt", "angle": angle})
-            return self._send_cmd("tilt", {"cmd": "tilt", "angle": angle})
+            return self._send_cmd("tilt", {"cmd": "tilt", "angle": angle}, src,
+                                  {"cmd": "tilt", "angle": angle})
 
         elif c == "pan-rel":
             delta = int(cmd.get("delta", 0))
-            self.state.update(last_command={"cmd": "pan-rel", "delta": delta})
-            return self._send_cmd("pan-rel", {"cmd": "pan-rel", "delta": delta})
+            return self._send_cmd("pan-rel", {"cmd": "pan-rel", "delta": delta}, src,
+                                  {"cmd": "pan-rel", "delta": delta})
 
         elif c == "tilt-rel":
             delta = int(cmd.get("delta", 0))
-            self.state.update(last_command={"cmd": "tilt-rel", "delta": delta})
-            return self._send_cmd("tilt-rel", {"cmd": "tilt-rel", "delta": delta})
+            return self._send_cmd("tilt-rel", {"cmd": "tilt-rel", "delta": delta}, src,
+                                  {"cmd": "tilt-rel", "delta": delta})
 
         elif c == "center":
-            self.state.update(last_command={"cmd": "center"})
-            return self._send_cmd("center", {"cmd": "center"})
+            return self._send_cmd("center", {"cmd": "center"}, src, {"cmd": "center"})
 
         elif c == "sweep":
             axis = cmd.get("axis", "pan")
@@ -884,19 +1091,42 @@ class Bridge:
                 return {"error": "sweep from/to must be in [0, 180]"}
             if not (1 <= steps <= 50):
                 return {"error": "sweep steps must be in [1, 50]"}
-            self.state.update(last_command={"cmd": "sweep", "axis": axis,
-                                            "from": frm, "to": to, "steps": steps})
-            return self._send_cmd("sweep", {"cmd": "sweep", "axis": axis, "from": frm,
-                                            "to": to, "steps": steps})
+            return self._send_cmd(
+                "sweep", {"cmd": "sweep", "axis": axis, "from": frm, "to": to, "steps": steps},
+                src,
+                {"cmd": "sweep", "axis": axis, "from": frm, "to": to, "steps": steps})
 
         elif c == "stop":
-            with self._active_drive_lock:
-                self._active_drive = None
+            # Issue #193: three cases under _active_drive_lock.
+            #   * ui while drive mode is ai: the KILL SWITCH. Drive mode goes to
+            #     human, the active drive is cleared, stop is written.
+            #   * any other source that owns drive (ai sources in ai mode;
+            #     ui, or cli with maintenance, in human mode): accepted as before.
+            #   * everyone else (AI sources in human mode, cli without
+            #     maintenance, cli in ai mode): rejected.
+            kill = False
+            with self._cmd_waiter("stop") as (cid, waiter):
+                with self._active_drive_lock:
+                    if src == "ui" and self._control["drive"] == "ai":
+                        kill = True
+                        self._control["drive"] = "human"
+                    else:
+                        with self._mode_lock:
+                            denial = self._mode_denial_locked("drive", src, "stop")
+                        if denial is not None:
+                            return denial
+                    self._active_drive = None
+                    sent = self._send_line({"cmd": "stop", "id": cid})
+                result = self._ack_result("stop", sent, waiter)
             # An explicit stop means the client is engaged — clear any prior
             # command-timeout flag so state reflects "client present" now.
-            self.state.update(last_command={"cmd": "stop"},
-                              command_timeout_fired=False)
-            return self._send_cmd("stop", {"cmd": "stop"})
+            self.state.update(last_command={"cmd": "stop"}, command_timeout_fired=False)
+            if kill:
+                # Reply carries the new control state even if the ESP ack
+                # failed: the drive mode has already changed.
+                log.warning("kill switch: src=ui stopped the tank; drive mode is now human")
+                result["control"] = self._publish_control()
+            return result
 
         elif c == "state":
             return self.state.read()
@@ -905,48 +1135,76 @@ class Bridge:
             # Stop the keep-alive only (issue #163: do NOT send stop - a stop
             # disarms the ESP watchdog). If the tank is moving, the ESP
             # watchdog fires within SERIAL_WATCHDOG_MS.
+            # Issue #193: only cli with maintenance mode on may run it.
             with self._active_drive_lock:
+                with self._mode_lock:
+                    if not (src == "cli" and self._maintenance):
+                        return self._reject(
+                            "watchdog-test needs src=cli with maintenance mode on (src=%s)" % src)
                 self._active_drive = None
             return {"ok": True, "note": "keep-alive disabled — the ESP watchdog fires within SERIAL_WATCHDOG_MS only if the last drive was non-zero (start a slow drive first)"}
 
-        elif c == "set_wifi":
-            # Issue #56: push the WiFi config over the serial link. The ESP
-            # validates + stores it in the EEPROM sector and reboots to apply.
-            # Tolerate the expected link drop (the ESP reboots); the reader
-            # re-establishes on the next hello handshake.
-            payload = {"cmd": "set_wifi"}
-            if cmd.get("reset") is True:
-                payload["reset"] = True
-            else:
-                if not cmd.get("ssid"):
-                    return {"error": "set_wifi requires a non-empty ssid (or reset:true)"}
-                payload["ssid"] = cmd["ssid"]
-                if cmd.get("pass") is not None:
-                    payload["pass"] = cmd["pass"]
-                if cmd.get("ip") is not None:
-                    payload["ip"] = cmd["ip"]
-                if cmd.get("gateway") is not None:
-                    payload["gateway"] = cmd["gateway"]
-            self._send_line(payload)
-            self.state.update(last_command={"cmd": "set_wifi", "reset": cmd.get("reset", False)})
-            return {"ok": True, "note": "config stored — ESP will reboot to apply (link drops briefly)"}
+        elif c in ADMIN_CMDS:
+            # Issue #56 commands, gated by issue #193: ui, or cli with
+            # maintenance mode on. Never AI sources.
+            with self._mode_lock:
+                if not (src == "ui" or (src == "cli" and self._maintenance)):
+                    return self._reject(
+                        "%s is not allowed from src=%s (needs ui, or cli with maintenance mode on)"
+                        % (c, src))
+                return self._admin_cmd(c, cmd)
 
-        elif c == "get_wifi":
-            # Issue #56: query the current WiFi state (ssid/mode/ip, no password).
-            self._send_line({"cmd": "get_wifi"})
-            self.state.update(last_command={"cmd": "get_wifi"})
-            return {"ok": True, "note": "response arrives as a wifi line in the state stream"}
+        elif c == "control":
+            # Issue #193: switch drive and/or camera mode. Only the UI. A drive
+            # mode change stops the motors and clears the active drive.
+            if src != "ui":
+                return self._reject("control is only accepted from src=ui (src=%s)" % src)
+            new = {}
+            for role in ("drive", "camera"):
+                if role in cmd:
+                    if cmd[role] not in CONTROL_MODES:
+                        return {"ok": False,
+                                "error": "control %s must be ai or human" % role}
+                    new[role] = cmd[role]
+            if "camera" in new:
+                with self._mode_lock:
+                    self._control["camera"] = new["camera"]
+            new_drive = new.get("drive")
 
-        elif c == "reboot":
-            # Issue #56: reboot the ESP on demand (a Pi-only agent can restart
-            # the tank without power-cycling). Tolerate the expected link drop.
-            self._send_line({"cmd": "reboot"})
-            self.state.update(last_command={"cmd": "reboot"})
-            return {"ok": True, "note": "ESP will reboot (link drops briefly)"}
+            def change_drive():
+                if new_drive is None or new_drive == self._control["drive"]:
+                    return False
+                self._control["drive"] = new_drive
+                return True
+
+            ack = self._stop_for_mode_change(change_drive)
+            result = ack if ack is not None else {"ok": True}
+            result["control"] = self._publish_control()
+            return result
+
+        elif c == "maintenance":
+            # Issue #193: the maintenance toggle (cli counts as human while on).
+            # Turning it off while cli is the drive owner stops the tank.
+            if src != "ui":
+                return self._reject("maintenance is only accepted from src=ui (src=%s)" % src)
+            enabled = cmd.get("enabled")
+            if not isinstance(enabled, bool):
+                return {"ok": False, "error": "maintenance requires enabled: true or false"}
+
+            def change_maintenance():
+                with self._mode_lock:
+                    self._maintenance = enabled
+                driver = self._active_drive
+                return (not enabled) and bool(driver) and driver.get("src") == "cli"
+
+            ack = self._stop_for_mode_change(change_maintenance)
+            result = ack if ack is not None else {"ok": True}
+            result["maintenance"] = enabled
+            self._publish_control()
+            return result
 
         else:
             return {"error": f"unknown command: {c}"}
-
 
 # ---------------------------------------------------------------------------
 # main

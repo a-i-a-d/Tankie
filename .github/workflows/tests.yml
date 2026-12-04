@@ -133,6 +133,8 @@ jobs:
         run: python tests/bridge_ack_verification_harness.py
       - name: Run the bridge keep-alive harness (issue #138)
         run: python tests/bridge_keepalive_harness.py
+      - name: Run the bridge control-mode harness (issue #193, safety)
+        run: python tests/bridge_control_mode_harness.py
 
   vlm-bench:
     runs-on: ubuntu-latest

@@ -24,6 +24,12 @@ Usage:
 
   --raw    Talk directly to the serial port (bypass the daemon).
   --config path to config.yaml (default: next to this script)
+
+Motion through the daemon needs maintenance mode on, and the matching mode set
+to human (issue #193): the drive mode for drive/stop, the camera mode for
+pan/tilt/center/sweep. Until the Pi UI exists (#198), set maintenance_start:
+true and control_start (drive/camera: human) in /etc/tankie/serial_bridge.yaml,
+then restart the bridge. Without that the daemon replies code "mode".
 """
 
 import argparse
@@ -111,7 +117,13 @@ def send_raw(cfg, cmd):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Tankie serial CLI")
+    ap = argparse.ArgumentParser(
+        description="Tankie serial CLI",
+        epilog=("Motion through the bridge needs maintenance mode on and the matching "
+                "mode set to human (drive mode for drive/stop, camera mode for "
+                "pan/tilt/center/sweep). Until the Pi UI exists (#198): set "
+                "maintenance_start: true and control_start in "
+                "/etc/tankie/serial_bridge.yaml, then restart the bridge."))
     ap.add_argument("--raw", action="store_true", help="talk directly to the port")
     ap.add_argument("--config", default=None, help="path to config.yaml")
     sub = ap.add_subparsers(dest="cmd", required=True)

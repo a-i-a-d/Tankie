@@ -91,6 +91,9 @@ def make_bridge(**overrides):
     # thread must not race this one on a shared state.json.tmp.
     cfg["state_file"] = os.path.join(sandbox, "state-%d.json" % _bridge_no)
     cfg["socket_path"] = os.path.join(sandbox, "bridge.sock")
+    # Issue #193: src-less commands count as cli. Maintenance mode is on so
+    # they pass the gate; AI-source tests switch the modes explicitly.
+    cfg["maintenance_start"] = True
     cfg.update(overrides)
     b = mod.Bridge(cfg)
     b._serial = None  # start "closed" unless a test installs a FakeSerial
@@ -258,7 +261,8 @@ check(0.4 <= elapsed <= 1.0, "waited ~ack_timeout_ms (0.5s): %.3fs" % elapsed)
 
 # --- T11: clamped drive still reports ok + clamped ---------------------------
 print("T11: clamped drive, acked -> ok:true AND clamped reported")
-b = make_bridge(auto_profile={"enabled": True, "max_speed": 40, "max_steer": 255})
+b = make_bridge(auto_profile={"enabled": True, "max_speed": 40, "max_steer": 255},
+                 control_start={"drive": "ai"})  # issue #193: src ai needs ai drive mode
 with b._serial_lock:
     b._serial = FakeESP(b)
 res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 0, "src": "ai"})  # issue #192: auto_profile is for AI sources
