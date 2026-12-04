@@ -20,7 +20,8 @@
   title: "long soak (60 s drive)"
   safety: med
   setup: [{cmd: stop}]
-  action: {cmd: drive, speed: 40, steer: 0, settle_s: 60}
+  # src cli (human): not clamped by auto_profile. Speed 40 equals the AI limit.
+  action: {cmd: drive, speed: 40, steer: 0, settle_s: 60, src: cli}
   observe:
     expected: "Drive for 60 s: battery drains smoothly, no thermal shutdown, no false watchdog."
     auto:

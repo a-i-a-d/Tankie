@@ -73,12 +73,12 @@ that"):
 ```yaml
 - id: S2-03
   layer: bridge                # which signal stage (selects the adapter)
-  title: "auto_profile clamp (AI speed limit, issue #31)"
+  title: "auto_profile clamp: AI speed limit (issue #31, #192)"
   safety: med                  # low | med | high (gates --max-safety)
   setup:    [{cmd: stop}]      # optional best-effort pre-steps
-  action:   {cmd: drive, speed: 200, steer: 0, settle_s: 2}
+  action:   {cmd: drive, speed: 200, steer: 0, settle_s: 2, src: ai}  # src picks the profile (default cli = human)
   observe:
-    expected: "A speed of 200 is clamped to the auto_profile max_speed (40)…"
+    expected: "Tests the AI speed limit: a speed of 200 from src ai is clamped to the auto_profile max_speed (40)…"
     auto:                            # machine-checkable assertions (optional)
       - path: reply.clamped.speed
         eq: 40

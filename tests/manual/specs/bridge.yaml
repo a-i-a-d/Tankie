@@ -1,6 +1,10 @@
 # Stage 2 — Bridge daemon (issue #29/#33). Talks to the Pi bridge daemon over
 # its Unix socket + state store — the real control link used by the CLI and
-# ai_control.py. auto_profile clamps AI drive to max_speed=40 / max_steer=255 (full range, #104).
+# ai_control.py. Each action's `src` picks the speed profile (#192): AI sources
+# (src ai/brain) are clamped by auto_profile (max_speed=40 / max_steer=255);
+# the default src cli is a human source, clamped only if human_profile is
+# enabled (off by default). Drives in this file that are at or below 40 are
+# safe either way; S2-03 tests the AI clamp with src ai.
 - id: S2-01
   layer: bridge
   title: "daemon up (socket + state + link)"
@@ -19,9 +23,9 @@
   title: "drive via socket"
   safety: med
   setup: [{cmd: stop}]
-  # Drive at a sub-limit speed (30 < auto_profile.max_speed 40) so this test is
-  # independent of whether clamping is enabled; the clamp itself is S2-03.
-  action: {cmd: drive, speed: 30, steer: 0, settle_s: 2}
+  # Sub-limit speed (30 <= 40), so it is safe even though src cli is not
+  # clamped by auto_profile. The AI clamp itself is S2-03.
+  action: {cmd: drive, speed: 30, steer: 0, settle_s: 2, src: cli}
   observe:
     expected: "Tank moves forward at speed 30; the bridge reply is ok and last_command reflects the drive."
     auto:
@@ -33,12 +37,14 @@
 
 - id: S2-03
   layer: bridge
-  title: "auto_profile clamp (AI speed limit, issue #31)"
+  title: "auto_profile clamp: AI speed limit (issue #31, #192)"
   safety: med
   setup: [{cmd: stop}]
-  action: {cmd: drive, speed: 200, steer: 0, settle_s: 2}
+  # src ai = an AI source, so auto_profile (max_speed 40) applies. Without
+  # it, the adapter would send src cli and this drive would be unclamped.
+  action: {cmd: drive, speed: 200, steer: 0, settle_s: 2, src: ai}
   observe:
-    expected: "A speed of 200 is clamped to the auto_profile max_speed (40): the reply carries a clamped value and the tank moves slowly."
+    expected: "Tests the AI speed limit: a speed of 200 from an AI source (src ai) is clamped to the auto_profile max_speed (40). The reply carries a clamped value and the tank moves slowly. If the tank moves at full speed, the AI clamp is not applied: stop it at once."
     auto:
       - path: reply.clamped.speed
         eq: 40
@@ -49,7 +55,7 @@
   title: "keep-alive (tank keeps moving without re-sending)"
   safety: med
   setup: [{cmd: stop}]
-  action: {cmd: drive, speed: 40, steer: 0, settle_s: 3}
+  action: {cmd: drive, speed: 40, steer: 0, settle_s: 3, src: cli}
   observe:
     expected: "After issuing one drive, the tank KEEPS moving for the settle window (the bridge re-arms the ESP watchdog every 250 ms)."
     auto:
@@ -114,7 +120,7 @@
   title: "command timeout safety net (issue #98)"
   safety: med
   setup: [{cmd: stop}]
-  action: {cmd: drive, speed: 40, steer: 0, settle_s: 1}
+  action: {cmd: drive, speed: 40, steer: 0, settle_s: 1, src: cli}
   observe:
     expected: >
       Drive for ~1 s, then let the client go silent (send no further `drive`
