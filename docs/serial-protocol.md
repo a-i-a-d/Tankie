@@ -129,7 +129,7 @@ dropped with a log line only (the WS path has no error replies).
 `steer > 0` = turn **RIGHT**, `steer < 0` = turn **LEFT** (the inner wheel is
 the one on the turn's center side). This is the single convention used across
 the whole stack — the firmware (`tankie/wheels.cpp`), the reflex brain
-(`raspberry_pi/brain/reflex.py`), the Go proxy, `ai_control.py` and the web-UI
+(`raspberry_pi/brain/reflex.py`), `ai_control.py` and the web-UI
 joystick — and matches the intuitive / VLM-output convention.
 
 ## Pan/tilt improvements (additive — protocol version stays 1)

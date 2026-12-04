@@ -78,12 +78,7 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   (module not loaded), correct rmmod order (brcmfmac_wcc before brcmfmac),
   bounded reboot after 3 failed ticks, counter reset on recovery, corrupt
   counter sanitization, and static rmmod-order check (issue #68).
-- `ai-control/tankieControl/main_test.go` — the LocalAGI wrapper's
-  drive/steer/camera handlers against a stub websocket tank: contract JSON
-  shapes only, steer combined with the active speed, center = pan 90 + tilt 90
-  (issue #39).
-
-## Run locally (any machine with g++, node, go)
+## Run locally (any machine with g++, node, python3)
 
 ```sh
 bash tests/run_tests.sh
@@ -93,7 +88,6 @@ python3 tests/bridge_auto_profile_harness.py    # bridge auto-profile + new comm
 python3 tests/bridge_stream_rearm_harness.py    # bridge stream re-arm (issue #57)
 python3 tests/bridge_wifi_harness.py            # bridge set_wifi/get_wifi/reboot (issue #56)
 bash tests/wlan0_watchdog_harness.sh            # Pi WiFi watchdog recovery ladder (issue #68)
-(cd ai-control/tankieControl && go test ./...)  # LocalAGI wrapper JSON protocol
 ```
 
 The tests compile the real firmware `.cpp` files against a minimal Arduino
@@ -104,9 +98,6 @@ any failure.
 
 - `unit-tests` — the host-side firmware suite above.
 - `web-ui` — `tests/web_ui_harness.js`.
-- `go-checks` — `gofmt -l` + `go vet ./...` + `go build ./...` +
-  `go test ./...` inside `ai-control/tankieControl` (the only real Go module —
-  `ai-control/functions/` has no `go.mod`) (issue #19).
 - `python-checks` — `py_compile ai-control/LocalAI/ai_control.py` and a
   `pip install -r requirements.txt` smoke (issue #19).
 - `brain-tests` — the AI brain offline suite (see

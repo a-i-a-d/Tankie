@@ -59,8 +59,6 @@ No network endpoints are hard-coded in the AI code.
 - **`tankie/data/`** (web UI) — stream URL is never hard-coded: the
   `stream_url` field in every `state` broadcast (see above), pushed by the
   bridge.
-- **`ai-control/tankieControl`** — LocalAGI path, parked
-  (mudler/LocalAGI#340); removed in a later cleanup step.
 
 > **Dependencies:** the Python side is standard PyPI packages (incl. the
 > `openai` SDK used only as the HTTP transport to LocalAI's OpenAI-compatible
