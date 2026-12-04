@@ -1011,3 +1011,50 @@ TEST(serial_injected_overlong_line_reports_overflow) {
   CHECK(proto.speed() == 0);
   CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"overflow\"}"));
 }
+
+// ---------------------------------------------------------------------------
+// Issue #137 — optional request id echoed in ack/error
+// ---------------------------------------------------------------------------
+TEST(issue137_ack_echoes_request_id) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":50,\"steer\":0,\"id\":7}");
+  CHECK(proto.speed() == 50);
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1,\"id\":7}"));
+}
+
+TEST(issue137_error_echoes_request_id) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":999,\"steer\":0,\"id\":9}");
+  CHECK(proto.speed() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"speed\",\"id\":9}"));
+}
+
+TEST(issue137_missing_field_error_echoes_request_id) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"pan\",\"id\":3}");
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"missing\",\"field\":\"angle\",\"id\":3}"));
+}
+
+TEST(issue137_line_without_id_gets_no_id_in_reply) {
+  resetProto();
+  // A keep-alive style drive (no id) must not carry an id in its ack, and
+  // an id on a previous line must not leak into the next reply.
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":10,\"steer\":0,\"id\":4}");
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":20,\"steer\":0}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1,\"id\":4}"));
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":2}"));
+  CHECK(!capturedContains("\"seq\":2,\"id\""));
+}
+
+TEST(issue137_non_integer_id_is_not_echoed) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":10,\"steer\":0,\"id\":\"abc\"}");
+  CHECK(proto.speed() == 10);
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+}
+
+TEST(issue137_negative_id_is_echoed_intact) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"pan\",\"id\":-2147483648}");
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"missing\",\"field\":\"angle\",\"id\":-2147483648}"));
+}
