@@ -793,11 +793,12 @@ class Bridge:
             return self.state.read()
 
         elif c == "watchdog-test":
-            # Stop keep-alive briefly to let the ESP watchdog fire.
+            # Stop the keep-alive only (issue #163: do NOT send stop - a stop
+            # disarms the ESP watchdog). If the tank is moving, the ESP
+            # watchdog fires within SERIAL_WATCHDOG_MS.
             with self._active_drive_lock:
                 self._active_drive = None
-            self._send_line({"cmd": "stop"})
-            return {"ok": True, "note": "keep-alive disabled — ESP watchdog will fire after SERIAL_WATCHDOG_MS"}
+            return {"ok": True, "note": "keep-alive disabled — the ESP watchdog fires within SERIAL_WATCHDOG_MS only if the last drive was non-zero (start a slow drive first)"}
 
         elif c == "set_wifi":
             # Issue #56: push the WiFi config over the serial link. The ESP

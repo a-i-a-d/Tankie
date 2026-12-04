@@ -71,7 +71,11 @@ parseable JSON object instead of requiring the line to start with `{`).
 
 Strict validation + clamping on the ESP (speed/steer ±255, pan/tilt 0–180,
 relative deltas ±180); a command watchdog stops the motors if the link goes
-quiet (`SERIAL_WATCHDOG_MS`, compile-time in `tankie/config_serial.h`);
+quiet (`SERIAL_WATCHDOG_MS`, compile-time in `tankie/config_serial.h`). The
+watchdog is armed only while the tank is moving under serial control (the last
+`drive` had speed or steer ≠ 0), so a `stop` or `drive 0 0` followed by silence
+emits no `watchdog` event. It emits `{"type":"watchdog"}` once per silence and
+re-arms on the next `drive`/`stop`;
 seq-based acks so a dead link is detectable; a hello/proto handshake catches
 firmware/Pi mismatches. Non-JSON lines (debug output) are ignored.
 

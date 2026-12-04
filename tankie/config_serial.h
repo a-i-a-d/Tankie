@@ -5,8 +5,10 @@
 // 921600 is the target; fall back to 115200 if framing errors are seen.
 #define SERIAL_PROTO_BAUD 921600
 
-// Watchdog timeout in milliseconds. If no drive/stop command arrives
-// within this window the motors stop and a watchdog event is emitted.
+// Watchdog timeout in milliseconds. The watchdog applies only while the tank
+// is moving under serial control (last drive had speed or steer != 0): if no
+// drive/stop command arrives within this window the motors stop and a watchdog
+// event is emitted. A stopped tank (stop or drive 0 0) never fires it (#163).
 // Start at 1000 ms while testing; target 500 ms after the soak test.
 #define SERIAL_WATCHDOG_MS 1000
 
