@@ -28,6 +28,17 @@
 #       line carrying a stream_url (the removed stream push)
 #   P9. start(): no stream thread, no stream push code, no stream config keys
 #   P10. the watchdog health check still works without the stream thread
+#   P11. start() writes exactly one {"cmd":"hello"} (issue #212)
+#   P12. no hello within HELLO_RETRY_S -> one retry, none before the window,
+#        never a second one
+#   P13. no retry once a hello arrived (a proto-1 or no-proto hello counts)
+#   P14. the REAL _writer_loop sends the single retry on its own
+#   P15. after a bridge restart with the ESP still running (no reboot): the
+#        new bridge requests hello and learns the proto from the reply
+#   P16. a mismatched hello whose state write raises still sends the stop,
+#        keeps the reader thread alive and applies a later hello
+#   P17. a mismatched hello that arrives while a dispatcher holds
+#        _active_drive_lock waits for it, then clears the drive and stops
 #
 # Every wait is an Event or a bounded join; nothing sleeps for correctness.
 #
@@ -151,7 +162,9 @@ def feed(b, data, timeout_s=5.0):
 
     b._on_hello = on_hello
     b._serial = FakeSerial(data, b._stop)
-    t = threading.Thread(target=b._reader_loop, daemon=True)
+    # The class method, not b._reader_loop: start_stubbed() may replace the
+    # instance attribute with a stub.
+    t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
     t.start()
     ok = seen.wait(timeout_s)
     b._stop.set()
@@ -349,9 +362,204 @@ b._socket_thread = saved
 check(b._watchdog_healthy() is True, "healthy again once both are alive")
 b.stop()
 
+def start_stubbed(b, writer_real=False):
+    """start() with serial/socket stubs; the reader and socket loops only wait
+    for stop. The writer loop is the REAL one when writer_real is set."""
+    b._open_serial = lambda: None
+    b._create_socket = lambda: None
+    b._reader_loop = lambda: b._stop.wait()
+    b._socket_loop = lambda: b._stop.wait()
+    if not writer_real:
+        b._writer_loop = lambda: b._stop.wait()
+    b.start()
+
+
+def hello_writes(b):
+    return [o for o in b.sent if o.get("cmd") == "hello"]
+
+
+def run_reader(b, data, n_hellos, timeout_s=5.0):
+    """Run the REAL _reader_loop over `data` until n_hellos hello messages have
+    been handled (or raised). Returns (done, reader_alive_at_nth_hello).
+    Each hello is counted even if _on_hello raises, so a dead reader shows up
+    as done == False instead of hanging the test."""
+    done = threading.Event()
+    count = [0]
+    alive = [None]
+    orig = b._on_hello
+
+    def on_hello(msg):
+        try:
+            orig(msg)
+        finally:
+            count[0] += 1
+            if count[0] == n_hellos:
+                alive[0] = t.is_alive()
+                done.set()
+
+    b._on_hello = on_hello
+    b._serial = FakeSerial(data, b._stop)
+    t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+    t.start()
+    ok = done.wait(timeout_s)
+    b._stop.set()
+    t.join(timeout_s)
+    b._stop.clear()
+    b._on_hello = orig
+    return ok, alive[0]
+
+
+# --- P11: start() requests hello once --------------------------------------------
+print("P11: start() writes exactly one {\"cmd\":\"hello\"} request (no id)")
+b = make_bridge()
+check(hello_writes(b) == [], "no hello request before start()")
+start_stubbed(b)
+check([wire(o) for o in hello_writes(b)] == [{"cmd": "hello"}] and len(b.sent) == 1,
+      "start() wrote exactly one hello request: %r" % b.sent)
+check(pget(b, "_proto_ok") is None, "still unknown right after the request")
+b.stop()
+
+# --- P12: one retry after HELLO_RETRY_S, never more --------------------------------
+print("P12: no hello within HELLO_RETRY_S -> one retry; none before the window")
+b = make_bridge()
+start_stubbed(b)
+t0 = b._hello_requested_at
+check(t0 is not None and mod.Bridge.HELLO_RETRY_S == 3.0,
+      "request time recorded; retry window is 3 s")
+b._maybe_retry_hello(t0 + 2.9)
+check(len(hello_writes(b)) == 1, "no retry at 2.9 s: %d request(s)" % len(hello_writes(b)))
+b._maybe_retry_hello(t0 + 3.0)
+check(len(hello_writes(b)) == 2, "one retry at 3.0 s: %d request(s)" % len(hello_writes(b)))
+check(wire(hello_writes(b)[-1]) == {"cmd": "hello"}, "the retry is a plain hello request")
+b._maybe_retry_hello(t0 + 60.0)
+b._maybe_retry_hello(t0 + 120.0)
+check(len(hello_writes(b)) == 2, "no further retries after the first: %d" % len(hello_writes(b)))
+b.stop()
+
+# --- P13: no retry once a hello arrived ---------------------------------------------
+print("P13: a hello (any proto, even a bad one) cancels the retry")
+for label, line in (("proto 2", HELLO_2), ("proto 1", HELLO_1), ("no proto", HELLO_NOPROTO)):
+    b = make_bridge()
+    start_stubbed(b)
+    check(feed(b, line), "%s: hello handled" % label)
+    b._maybe_retry_hello(b._hello_requested_at + 100.0)
+    check(len(hello_writes(b)) == 1, "%s: no retry after a hello: %d request(s)"
+          % (label, len(hello_writes(b))))
+    b.stop()
+
+# --- P14: the real writer loop sends the retry by itself -----------------------------
+print("P14: the REAL _writer_loop re-sends the request once when no hello comes")
+b = make_bridge(keepalive_ms=5)
+b._hello_retry_s = 0.05
+retried = threading.Event()
+orig_send = b._send_line
+
+
+def send_and_watch(obj):
+    ok = orig_send(obj)
+    if obj.get("cmd") == "hello" and len(hello_writes(b)) == 2:
+        retried.set()
+    return ok
+
+
+b._send_line = send_and_watch
+start_stubbed(b, writer_real=True)
+check(retried.wait(5.0), "writer loop sent the retry request")
+b._stop.set()
+b._writer_thread.join(5.0)
+check(not b._writer_thread.is_alive(), "writer loop stopped")
+check(len(hello_writes(b)) == 2, "exactly two requests in total: %d" % len(hello_writes(b)))
+b.stop()
+
+# --- P15: restart with the ESP still running ---------------------------------------
+print("P15: a restarted bridge (ESP not rebooted) requests hello and learns the proto")
+b1 = make_bridge()
+start_stubbed(b1)
+check(feed(b1, HELLO_2), "first bridge: ESP hello proto 2 handled")
+b1.stop()
+b2 = make_bridge()          # the restart: a new instance, the ESP keeps running
+start_stubbed(b2)
+check(len(hello_writes(b2)) == 1, "restarted bridge requested hello")
+check(pget(b2, "_proto_ok") is None and b2.state.read().get("proto_ok") is None,
+      "before the reply: proto unknown")
+check(feed(b2, HELLO_2), "the ESP answers the request with hello proto 2")
+check(pget(b2, "_proto") == 2 and pget(b2, "_proto_ok") is True,
+      "restarted bridge learned proto=2")
+st = b2.state.read()
+check(st.get("proto") == 2 and st.get("proto_ok") is True, "state: proto=2 proto_ok=True")
+res = b2._dispatch({"cmd": "drive", "speed": 40, "steer": 0, "src": "ui"})
+check(res.get("ok") is True, "motion accepted after the restart: %r" % res)
+b2.stop()
+b3 = make_bridge()          # the restart again, and the ESP answers with proto 1
+start_stubbed(b3)
+check(feed(b3, HELLO_1), "restarted bridge: ESP hello proto 1 handled")
+res = b3._dispatch({"cmd": "drive", "speed": 40, "steer": 0, "src": "ui"})
+check(res.get("code") == "proto", "restart + proto 1: motion refused: %r" % res)
+b3.stop()
+b4 = make_bridge()          # firmware without the command: no reply at all
+start_stubbed(b4)
+res = b4._dispatch({"cmd": "drive", "speed": 40, "steer": 0, "src": "ui"})
+check(res.get("ok") is True and pget(b4, "_proto_ok") is None,
+      "no reply (old firmware): proto unknown, motion still allowed (no fail-closed)")
+b4.stop()
+
+# --- P16: a state write that raises does not skip the stop or kill the reader ----
+print("P16: mismatched hello + failing state write: stop sent, reader alive, recovers")
+b = make_bridge()
+b._dispatch({"cmd": "drive", "speed": 40, "steer": 0, "src": "ui"})
+check(b._active_drive is not None, "precondition: a drive is active")
+real_update = b.state.update
+failures_left = [1]
+
+
+def failing_update(**kwargs):
+    if failures_left[0] > 0:
+        failures_left[0] -= 1
+        raise OSError("read-only state file")
+    return real_update(**kwargs)
+
+
+b.state.update = failing_update
+done, alive = run_reader(b, HELLO_1 + HELLO_2, 2)
+check(alive is True, "reader thread alive after the mismatched hello's state write failed")
+check(done, "the hello after the failed write was handled by the reader")
+stops = [wire(o) for o in b.sent if o.get("cmd") == "stop"]
+check(stops == [{"cmd": "stop"}], "exactly one stop sent for the mismatch: %r" % stops)
+check(b._active_drive is None, "active drive cleared")
+check(any(r.levelno == logging.ERROR and "state write after hello failed" in r.getMessage()
+          for r in logcap.records), "the state write failure was logged")
+check(pget(b, "_proto_ok") is True, "later proto 2 hello applied: proto_ok True")
+check(b.state.read().get("proto_ok") is True, "later hello published to the state")
+
+# --- P17: mismatched hello waits for a dispatcher holding _active_drive_lock ---
+print("P17: a dispatcher mid-send holds _active_drive_lock; the reader waits, then stops")
+b = make_bridge()
+b._dispatch({"cmd": "drive", "speed": 40, "steer": 0, "src": "ui"})
+b.sent.clear()
+b._active_drive_lock.acquire()
+done = threading.Event()
+result = {}
+
+
+def reader_run():
+    result["ok"], result["alive"] = run_reader(b, HELLO_1, 1)
+    done.set()
+
+
+rt = threading.Thread(target=reader_run, daemon=True)
+rt.start()
+blocked = not done.wait(0.2)        # bounded: the reader must not get past the lock
+b._active_drive_lock.release()
+check(blocked, "the reader waits while the dispatcher holds the lock")
+check(done.wait(5.0) and result.get("ok"), "after release the mismatched hello is handled")
+rt.join(5.0)
+check([wire(o) for o in b.sent] == [{"cmd": "stop"}],
+      "one stop after the mismatch: %r" % [wire(o) for o in b.sent])
+check(b._active_drive is None, "active drive cleared")
+
 print()
 mod.log.removeHandler(logcap)
 if failures:
     print("FAILED: %d check(s) failed" % len(failures))
     sys.exit(1)
-print("OK: all bridge proto (issue #200, #144) checks passed")
+print("OK: all bridge proto (issue #200, #144, #212) checks passed")
