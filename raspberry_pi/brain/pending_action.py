@@ -21,6 +21,12 @@ Semantics:
   * ``clear()`` empties the slot (e.g. after the reflex loop consumes a
     one-shot ``pan``/``tilt``/``say`` action).
   * ``has()`` reports whether a value is present.
+  * ``snapshot()`` returns ``(action, age_s)`` read under one lock, so the
+    reflex loop can apply the TTL to the value it actually got (issue #140).
+
+Age (issue #140): every ``set()`` records the time on ``clock`` (default
+``time.monotonic``; tests inject a fake one). ``set_time()`` and ``age_s()``
+use the same clock, so the reflex TTL and the live-state age never disagree.
 
 All methods are thread-safe (a single lock) and never raise.
 """
@@ -29,7 +35,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional, Tuple
 
 __all__ = ["PendingAction"]
 
@@ -44,16 +50,17 @@ class PendingAction:
     to the bridge (invariant 1).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
+        self._clock = clock
         self._value: Optional[dict] = None
-        self._set_at: Optional[float] = None  # epoch seconds of the last set()
+        self._set_at: Optional[float] = None  # clock reading of the last set()
 
     def set(self, action: dict) -> None:
         """Store ``action`` (overwriting any previous value). Never raises."""
         with self._lock:
             self._value = dict(action)  # copy: decouple from the caller's dict
-            self._set_at = time.time()
+            self._set_at = self._clock()
 
     def get(self) -> Optional[dict]:
         """Return the current action dict, or ``None`` if the slot is empty.
@@ -73,9 +80,32 @@ class PendingAction:
             self._set_at = None
 
     def set_time(self) -> Optional[float]:
-        """Epoch seconds when the current action was set, or ``None`` if empty."""
+        """Clock reading (monotonic seconds by default) of the last ``set()``,
+        or ``None`` if the slot is empty."""
         with self._lock:
             return self._set_at if self._value is not None else None
+
+    def age_s(self) -> Optional[float]:
+        """Seconds since the current action was set, or ``None`` if empty."""
+        with self._lock:
+            return self._age_locked()
+
+    def snapshot(self) -> Tuple[Optional[dict], Optional[float]]:
+        """``(action copy, age_s)`` read atomically, or ``(None, None)`` if empty.
+
+        The reflex loop uses this so the TTL check and the action it applies
+        come from the same set() (a fresh value can't be judged by an old age).
+        """
+        with self._lock:
+            if self._value is None:
+                return None, None
+            return dict(self._value), self._age_locked()
+
+    def _age_locked(self) -> Optional[float]:
+        """Age under the lock (caller holds ``_lock``). Clamped at 0."""
+        if self._value is None or self._set_at is None:
+            return None
+        return max(0.0, self._clock() - self._set_at)
 
     def has(self) -> bool:
         """``True`` if an action is currently stored. Never raises."""

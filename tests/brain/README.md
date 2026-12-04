@@ -96,6 +96,12 @@ regardless of where pytest is invoked from.
   VLM failure, malformed reply), and the `brain_state_file` key (default, yaml,
   env, absolute-path check). `test_brain_cli.py` covers `state` reading the live
   file when fresh and falling back when it is old, missing or malformed.
+- `pending_ttl` (#140) — a proposed drive expires after `pending_drive_ttl_s`
+  (the reflex loop idles; pan/tilt are not affected); a camera dropout clears the
+  pending slot, so nothing resumes when frames return; the frame-age guard works
+  with the shipped defaults; the TTL config (defaults, env, YAML, invalid values,
+  upper bound) and the frame-age startup warning; the live state still shows the
+  pending action and its age. Runs on an injected fake clock, no threads.
 - `frame_grab` (T3, #74) — the non-blocking latest-frame contract:
   `read_latest()` returns the last frame from a fake source, `None` before the
   first frame and after `stale_after_s`; a source that stops producing keeps

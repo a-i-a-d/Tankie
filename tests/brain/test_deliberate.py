@@ -499,6 +499,26 @@ def test_deliberate_no_frames_no_vlm_call():
     assert pa.get() is None
 
 
+def test_deliberate_no_frames_clears_stale_drive():
+    """#140: a camera dropout (no frames) clears the pending drive.
+
+    The reflex loop then stops the tank, and nothing from before the dropout
+    is left in the slot for when the frames return.
+    """
+    grabber = FakeGrabber(frames=[])          # the camera is down
+    localai = FakeLocalAI()
+    pa = PendingAction()
+    pa.set({"intent": "go_to", "cmd": "drive", "speed": 40, "steer": 0})
+    tq = FakeTaskQueue(task="go")
+    loop = DeliberationLoop(grabber, localai, pa, tq, hz=100)
+    loop.start()
+    try:
+        assert _wait_until(lambda: pa.get() is None)
+    finally:
+        loop.stop()
+    assert localai.calls == []
+
+
 def test_deliberate_vlm_error_loop_continues():
     """VLM error -> logged + loop continues (never raises)."""
     grabber = FakeGrabber(frames=[_frame(0)])
@@ -835,21 +855,29 @@ def test_build_vlm_prompt_frame_age_none_is_unknown():
 
 
 class FrozenFakeGrabber:
-    """A grabber that reports a frozen stream (issue #109).
+    """A grabber that reports a frozen stream (issue #109), like the real FrameGrab.
 
-    ``read_sequence`` still returns frames (the stream is *delivering*), but
-    ``frozen_s()`` says the newest *distinct* frame is ``frozen_age`` old.
+    ``frozen_s()`` says the newest *distinct* frame is ``frozen_age`` old. As in
+    FrameGrab (#140), the frames are withheld once that age exceeds
+    ``stale_after_s``: ``read_sequence()`` returns ``[]`` and ``read_latest()``
+    returns ``None``. Between the frame-age threshold and ``stale_after_s``
+    the frames are still delivered and only the deliberation guard applies.
     """
 
-    def __init__(self, frames=None, frozen_age: float = 10.0):
+    def __init__(self, frames=None, frozen_age: float = 10.0,
+                 stale_after_s: float = 3.0):
         self._frames = frames if frames is not None else [_frame(1)]
         self._frozen_age = frozen_age
+        self._stale_after_s = stale_after_s
+
+    def _fresh(self) -> bool:
+        return self._frozen_age <= self._stale_after_s
 
     def read_sequence(self, n=4):
-        return list(self._frames)
+        return list(self._frames) if self._fresh() else []
 
     def read_latest(self):
-        return self._frames[-1]
+        return self._frames[-1] if self._fresh() else None
 
     def frozen_s(self):
         return self._frozen_age
@@ -878,13 +906,16 @@ def test_deliberation_loop_skips_vlm_when_frame_frozen():
     the threshold -- and the pending slot is cleared (a stale action must not
     keep the tank moving).
     """
-    grabber = FrozenFakeGrabber(frozen_age=10.0)
+    # 2.5 s: past the frame-age threshold (2.0 s, the new default) but not yet
+    # stale for FrameGrab (3.0 s), so the frames still arrive and this guard,
+    # not the empty-frames path, is what skips the call.
+    grabber = FrozenFakeGrabber(frozen_age=2.5)
     localai = FakeLocalAI()
     pa = PendingAction()
     pa.set(json.loads(_action_json(speed=30)))  # stale action from before the freeze
     tq = FakeTaskQueue(task="navigate to the flag")
     loop = DeliberationLoop(
-        grabber, localai, pa, tq, frames=4, hz=100, max_frame_age_s=5.0
+        grabber, localai, pa, tq, frames=4, hz=100, max_frame_age_s=2.0
     )
     loop.start()
     try:
@@ -931,7 +962,9 @@ def test_deliberation_loop_grabber_without_age_support_still_calls_vlm():
 
 def test_deliberation_loop_max_frame_age_configurable():
     """max_frame_age_s is a constructor knob (wired from config by Brain)."""
-    grabber = FrozenFakeGrabber(frozen_age=7.0)
+    # stale_after_s is raised so the grabber still delivers frames at 7 s;
+    # this test is about the deliberation threshold, not the grabber's.
+    grabber = FrozenFakeGrabber(frozen_age=7.0, stale_after_s=30.0)
     localai = FakeLocalAI()
     pa = PendingAction()
     tq = FakeTaskQueue(task="navigate to the flag")
@@ -958,9 +991,10 @@ def test_deliberation_loop_max_frame_age_configurable():
 
 
 def test_config_deliberate_max_frame_age_s_default():
-    """deliberate_max_frame_age_s defaults to 5.0 (issue #109)."""
+    """deliberate_max_frame_age_s defaults to 2.0 (issue #109; #140: below stale)."""
     c = BrainConfig()
-    assert c.deliberate_max_frame_age_s == 5.0
+    assert c.deliberate_max_frame_age_s == 2.0
+    assert c.deliberate_max_frame_age_s < c.grab_stale_after_s
 
 
 def test_config_deliberate_max_frame_age_s_configurable(tmp_path):

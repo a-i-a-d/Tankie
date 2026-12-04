@@ -23,6 +23,7 @@ the static IP as a local override until dnsmasq is set up on the Pi
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +50,7 @@ _ENV_OVERRIDES = {
     "TANKIE_RECORD_HUMAN_MAX_MB": "record_human_max_mb",
     "TANKIE_RECORD_HUMAN_MIN_FREE_MB": "record_human_min_free_mb",
     "TANKIE_BRAIN_STATE_FILE": "brain_state_file",
+    "TANKIE_PENDING_DRIVE_TTL_S": "pending_drive_ttl_s",
 }
 
 # Keys removed by issue #195 (superseded by the bridge control modes). They are
@@ -60,6 +62,11 @@ _REMOVED_ENV = ("TANKIE_REFLEX_IDLE_KEEPALIVE",)
 
 # What to do with the task when the drive mode switches ai -> human (#195).
 HUMAN_MODE_TASK_CHOICES = ("cancel", "pause")
+
+# Pending drive TTL (issue #140): a proposed drive older than this is expired by
+# the reflex loop (the tank idles). Upper bound: a VLM decision is only a few
+# seconds old when it is useful; 30 s is far beyond any sane drive hold.
+PENDING_DRIVE_TTL_MAX_S = 30.0
 
 # Human-drive recording (issue #196, decision A10: default off). Upper bound
 # on record_human_hz: a sample is one JPEG, so a high rate fills the SD card.
@@ -105,6 +112,7 @@ _SCALAR_FIELDS = (
     "deliberate_hz",
     "deliberate_frames",
     "deliberate_max_frame_age_s",
+    "pending_drive_ttl_s",
     "deliberate_system_prompt",
     "deliberate_user_prompt_template",
     "cam_url",
@@ -178,8 +186,14 @@ class BrainConfig:
     deliberate_frames: int = 4              # 1-4 frames per VLM call (A1: sequence)
     # issue #109: the deliberation loop skips the VLM call (and clears the
     # pending slot) when the newest *distinct* frame is older than this --
-    # a frozen camera must not drive a "motion" decision.
-    deliberate_max_frame_age_s: float = 5.0
+    # a frozen camera must not drive a "motion" decision. Must stay below
+    # grab_stale_after_s (issue #140): FrameGrab returns no frames at that
+    # age, so a larger value here can never trigger (load_config warns).
+    deliberate_max_frame_age_s: float = 2.0
+    # issue #140: a pending *drive* older than this (seconds, monotonic clock
+    # from the slot's set()) is expired by the reflex loop, which then idles
+    # (drive 0 0). Pan/tilt are one-shot and are not subject to it.
+    pending_drive_ttl_s: float = 2.0
     deliberate_system_prompt: str = DEFAULT_SYSTEM_PROMPT
     deliberate_user_prompt_template: str = DEFAULT_USER_PROMPT_TEMPLATE
     cam_url: str = "http://tankie.local:8888/cam_low/index.m3u8"  # D5 (LL-HLS)
@@ -374,6 +388,50 @@ def _coerce_record_human(values: dict) -> None:
     values["record_human_min_free_mb"] = floor
 
 
+def _coerce_pending_drive_ttl(values: dict) -> None:
+    """Validate ``pending_drive_ttl_s`` in place (issue #140).
+
+    Must be a finite number in (0, PENDING_DRIVE_TTL_MAX_S]. Anything else
+    (a string that does not parse, a bool, zero, negative, too large) falls
+    back to the default, with a warning. Zero is rejected: it would expire
+    every drive before it could run.
+    """
+    value = values.get("pending_drive_ttl_s")
+    default = BrainConfig().pending_drive_ttl_s
+    ttl = None
+    if not isinstance(value, bool):
+        try:
+            ttl = float(value)
+        except (TypeError, ValueError):
+            ttl = None
+    if ttl is not None and math.isfinite(ttl) and 0.0 < ttl <= PENDING_DRIVE_TTL_MAX_S:
+        values["pending_drive_ttl_s"] = ttl
+        return
+    logger.warning("pending_drive_ttl_s=%r must be in (0, %g] seconds; using %g",
+                   value, PENDING_DRIVE_TTL_MAX_S, default)
+    values["pending_drive_ttl_s"] = default
+
+
+def _warn_if_frame_age_guard_unreachable(values: dict) -> None:
+    """Warn when ``deliberate_max_frame_age_s`` can never trigger (issue #140).
+
+    FrameGrab reports no frames once a frame is ``grab_stale_after_s`` old, so
+    the deliberation frame-age check only runs when its own threshold is
+    below that. Warning only: the value is kept as the operator set it.
+    """
+    try:
+        max_age = float(values.get("deliberate_max_frame_age_s"))
+        stale = float(values.get("grab_stale_after_s"))
+    except (TypeError, ValueError):
+        return  # not numbers: the consumers already fall back; nothing to compare
+    if max_age >= stale:
+        logger.warning(
+            "deliberate_max_frame_age_s=%g is not below grab_stale_after_s=%g: "
+            "the frame-age guard can never trigger (frames are already dropped at "
+            "%g s); set deliberate_max_frame_age_s below grab_stale_after_s",
+            max_age, stale, stale)
+
+
 def _coerce_brain_state_file(values: dict) -> None:
     """Validate ``brain_state_file`` in place (issue #210).
 
@@ -453,6 +511,8 @@ def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -
         "record_human_drive", values.get("record_human_drive"))
     _coerce_record_human(values)
     _coerce_brain_state_file(values)
+    _coerce_pending_drive_ttl(values)
+    _warn_if_frame_age_guard_unreachable(values)
 
     return BrainConfig(
         **values,

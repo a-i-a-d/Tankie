@@ -26,6 +26,11 @@ Safety invariants enforced here:
     (T15) lands; the switch is config-driven for testing.
   * **A4 (#80)** — idle keep-alive: with nothing to do, every tick sends
     ``drive 0 0`` (a stale drive command can't persist).
+  * **Pending TTL (#140)** — a pending ``drive`` older than ``pending_ttl_s``
+    (measured from the slot's ``set()``) is expired: the slot is cleared once
+    and the tick idles (``drive 0 0``). Pan/tilt are one-shot and not subject
+    to it. A camera dropout (no frame) also clears the slot, so a drive from
+    before the outage never resumes when frames return.
   * **Control modes (#195)** — while the bridge's drive mode is not ``ai``
     (``human``, or unknown because the bridge can't be read), the loop sends
     nothing: no drive, no idle stop, no pan/tilt. It also clears the pending
@@ -45,6 +50,7 @@ the bridge client are injected.
 from __future__ import annotations
 
 import base64
+import logging
 import threading
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -52,11 +58,19 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from .control_modes import parse_control_state
 from .schemas import ReflexResult
 
-__all__ = ["ReflexController", "ReflexLoop", "frame_to_b64"]
+__all__ = ["ReflexController", "ReflexLoop", "frame_to_b64", "DEFAULT_PENDING_TTL_S"]
 
 # The idle keep-alive command (A4): sent every tick when there is nothing to
 # do, so a stale drive command on the bridge/ESP can never persist.
 IDLE_CMD = {"cmd": "drive", "speed": 0, "steer": 0}
+
+logger = logging.getLogger("brain.reflex")
+
+# issue #140: default TTL for a pending drive (matches BrainConfig.pending_drive_ttl_s).
+DEFAULT_PENDING_TTL_S = 2.0
+
+# issue #140: minimum seconds between two "expired" log lines.
+_EXPIRY_LOG_EVERY_S = 5.0
 
 
 def frame_to_b64(frame: Any) -> Optional[str]:
@@ -333,7 +347,12 @@ class ReflexLoop:
     ``pending_action`` callable. This is the single-writer path to the bridge
     (invariant 1).
 
-    * ``grabber.read_latest()`` -> ``None`` => ``drive 0 0`` (invariant 4).
+    * ``grabber.read_latest()`` -> ``None`` => the pending slot is cleared and
+      the tick sends ``drive 0 0`` (invariant 4; #140: nothing resumes when
+      frames return).
+    * A pending ``drive`` older than ``pending_ttl_s`` is cleared and the tick
+      idles (#140). The age comes from ``pending_snapshot`` (the slot's
+      atomic ``snapshot()``); without it no age is known and no TTL applies.
     * ``localai.detect()`` not ok => ``drive 0 0`` (invariant 4) —
       only when ``controller.enabled`` is True (issue #99); when disabled
       the detector is skipped entirely and the pending action passes through.
@@ -361,12 +380,21 @@ class ReflexLoop:
         hz: int = 10,
         min_confidence: float = 0.5,
         modes: Any = None,
+        pending_snapshot: Optional[Callable[[], tuple]] = None,
+        pending_ttl_s: float = DEFAULT_PENDING_TTL_S,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._grabber = grabber
         self._localai = localai
         self._controller = controller
         self._bridge = bridge
         self._pending_action = pending_action or (lambda: None)
+        # issue #140: ``(action, age_s)`` read atomically from the slot. Without
+        # it the age is unknown and the TTL is not applied (unit-test fakes).
+        self._pending_snapshot = pending_snapshot
+        self._pending_ttl_s = float(pending_ttl_s)
+        self._clock = clock
+        self._last_expiry_log: Optional[float] = None
         # #101: consume-once hook — clears the pending slot after a one-shot
         # pan/tilt is applied (so it is not re-sent every tick).
         self._pending_clear = pending_clear or (lambda: None)
@@ -484,7 +512,8 @@ class ReflexLoop:
             return None
 
     def _consume_pending(self) -> None:
-        """Clear the pending slot after applying a one-shot pan/tilt (#101).
+        """Clear the pending slot after applying a one-shot pan/tilt (#101),
+        or when a drive is expired or the camera drops out (#140).
 
         Never raises (a failing clear must not kill the loop).
         """
@@ -492,6 +521,33 @@ class ReflexLoop:
             self._pending_clear()
         except Exception:
             pass
+
+    def _pending_fresh(self) -> Optional[dict]:
+        """The pending action, with an expired *drive* removed (issue #140).
+
+        A drive older than ``pending_ttl_s`` is cleared (once: the clear empties
+        the slot, so the next tick sees nothing) and ``None`` is returned, so the
+        tick idles. Pan/tilt are one-shot and never expire here. Logs at info,
+        at most every ``_EXPIRY_LOG_EVERY_S``. Never raises.
+        """
+        if self._pending_snapshot is None:
+            return self._pending()
+        try:
+            action, age = self._pending_snapshot()
+        except Exception:
+            return None
+        if action is None:
+            return None
+        if (str(action.get("cmd", "")) == "drive" and age is not None
+                and age > self._pending_ttl_s):
+            self._consume_pending()
+            now = self._clock()
+            if self._last_expiry_log is None or now - self._last_expiry_log >= _EXPIRY_LOG_EVERY_S:
+                self._last_expiry_log = now
+                logger.info("reflex: pending drive expired (age %.1f s > ttl %.1f s); "
+                            "idling until a fresh decision", age, self._pending_ttl_s)
+            return None
+        return action
 
     def _loop(self) -> None:
         period = 1.0 / self._hz
@@ -525,7 +581,10 @@ class ReflexLoop:
 
         frame = self._grabber.read_latest()
         if frame is None:
-            self._send_idle()  # invariant 4: no frame => stop
+            # invariant 4: no frame => stop. #140: and forget the pending drive,
+            # so it cannot resume when frames come back before a new decision.
+            self._consume_pending()
+            self._send_idle()
             return
 
         # #99: only call detect() when obstacle avoidance is actually enabled.
@@ -548,7 +607,7 @@ class ReflexLoop:
         else:
             detections = []
 
-        pending = self._pending()
+        pending = self._pending_fresh()
         # Image size: the detection payload carries it when the server
         # provides it; otherwise the controller's geometry is relative to
         # the frame the grabber produced. We pass the frame's own size when
@@ -567,8 +626,8 @@ class ReflexLoop:
         cmd = self._controller.to_bridge_cmd(result, pending)
         # #101: consume-once. A one-shot pan/tilt is applied once; clear the
         # pending slot so the reflex loop stops re-sending it every tick.
-        # (drive is a *level* command — it stays until re-proposed or the
-        # deliberation loop clears the slot when the task ends.)
+        # (drive is not consumed here: it stays until it expires (#140 TTL),
+        # is re-proposed, or the slot is cleared.)
         # issue #164: a pan/tilt with no usable angle is consumed too (a
         # one-shot no-op) so it cannot block the following ticks.
         if result.cmd in ("pan", "tilt"):

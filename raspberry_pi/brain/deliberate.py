@@ -15,8 +15,9 @@ Safety invariants enforced here:
     the sole writer of drive commands.
   * **Never raises** (invariant 4) — a dead VLM, a missing frame, an empty
     task, or a malformed reply is *data*, not an exception: it is logged and
-    the loop continues. A malformed reply leaves the pending slot unchanged
-    (the last good deliberation stays in force).
+    the loop continues. A malformed reply, a VLM error, or a missing task or
+    frame clears the pending slot (#101, #140), so a stale action does not
+    keep the tank moving.
   * **A4** — a ``say`` field in the Action is *logged only* for now; TTS
     wiring lands with T10.
   * **Control modes (#195)** — while the bridge's drive mode is not ``ai``
@@ -239,13 +240,15 @@ class DeliberationLoop:
     Each tick:
       1. ``task = task_queue.current()`` — **no task -> sleep, no VLM call**
          (don't burn tokens idle).
-      2. ``frames = grabber.read_sequence(n)`` — **0 frames -> skip**.
+      2. ``frames = grabber.read_sequence(n)`` — **0 frames -> clear the
+         pending slot and skip** (#140: a camera dropout must not leave a
+         drive that resumes when frames return).
       3. ``state = read_state_file(state_file)`` (A3).
       4. ``messages = build_vlm_prompt(task, state)`` (A2: configurable).
       5. ``localai.chat(messages, images_b64=[...], task=task)``.
-      6. ``res["ok"]`` False -> **log + continue** (never raises).
+      6. ``res["ok"]`` False -> **log + clear the pending slot** (never raises).
       7. ``Action.model_validate_json(res["raw"])`` -> **ValidationError ->
-         log + ignore** (the pending slot keeps its previous value).
+         log + clear the pending slot** (#101).
       8. success -> ``pending_action.set(action.model_dump())``.
 
     ``start()`` / ``stop()`` are idempotent. The loop never raises and never
@@ -264,7 +267,7 @@ class DeliberationLoop:
         frames: int = 4,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         user_prompt_template: str = DEFAULT_USER_PROMPT_TEMPLATE,
-        max_frame_age_s: float = 5.0,
+        max_frame_age_s: float = 2.0,
         modes: Any = None,
         on_decision: Optional[Callable[[], None]] = None,
     ) -> None:
@@ -437,9 +440,12 @@ class DeliberationLoop:
             self._clear_pending()
             return
 
-        # 2) frames — a real sequence (A1); empty -> skip.
+        # 2) frames — a real sequence (A1); empty -> skip. #140: clear the
+        #    pending slot too, so a drive from before a camera dropout does not
+        #    resume when frames come back before a new VLM decision.
         frames = self._read_frames()
         if not frames:
+            self._clear_pending()
             return
 
         # 2b) issue #109: frame age. The grabber knows how long the newest
@@ -478,6 +484,7 @@ class DeliberationLoop:
         images_b64 = [b for b in (frame_to_b64(f) for f in frames) if b is not None]
         if not images_b64:
             logger.warning("deliberate: no encodable frames; skipping VLM call")
+            self._clear_pending()  # #140: no usable frame -> no stale drive
             return
         t_call = time.monotonic()
         res = self._localai.chat(messages, images_b64=images_b64, task=task)
