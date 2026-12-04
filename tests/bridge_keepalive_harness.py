@@ -121,6 +121,9 @@ def make_bridge(**overrides):
     cfg["keepalive_ms"] = KEEPALIVE_MS
     cfg["ack_timeout_ms"] = 10  # no real ESP: don't wait long for an ack
     cfg["auto_profile"] = {"enabled": False}
+    # Issue #193: src-less commands count as cli. Maintenance mode is on so
+    # they pass the gate; AI-source tests switch the modes explicitly.
+    cfg["maintenance_start"] = True
     cfg.update(overrides)
     b = mod.Bridge(cfg)
 
@@ -416,7 +419,8 @@ try:
 except OSError as e:
     raised_drive = e
 try:
-    b._send_cmd("pan", {"cmd": "pan", "angle": 90})
+    b._send_cmd("pan", {"cmd": "pan", "angle": 90}, "ui",
+                 {"cmd": "pan", "angle": 90})
 except OSError as e:
     raised_cmd = e
 check(raised_drive is not None,

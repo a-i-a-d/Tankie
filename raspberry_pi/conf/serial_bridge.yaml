@@ -35,6 +35,44 @@ keepalive_ms: 250
 # ---------------------------------------------------------------------------
 command_timeout_ms: 5000
 
+# Human command timeout (issue #193). The same safety net for a drive from a
+# human source (src ui, cli): if the joystick (or the CLI) sends no `drive` for
+# this long, the bridge stops the tank. A joystick refreshes several times a
+# second, so 500 ms of silence means the operator let go or the link dropped.
+# Used instead of command_timeout_ms for human drives. The freshness stamp is
+# set when the drive arrives, before the ack wait (up to ack_timeout_ms), so
+# with a silent ESP the ack wait uses up part of this window.
+command_timeout_ms_human: 500
+
+# ---------------------------------------------------------------------------
+# Control modes (issue #193)
+#
+# Drive and camera each have their own mode, "ai" or "human". In "ai" mode
+# only AI sources (src brain, ai) may drive, stop (and aim the camera, for the
+# camera mode). In "human" mode only the UI (src ui) may, and the CLI (src
+# cli) too while maintenance mode is on. Only src ui may switch a mode.
+#
+#   control_start    the modes at bridge start, e.g. {drive: ai, camera: human}.
+#                    Invalid values fall back to human, with a warning.
+#   maintenance_start  true turns on maintenance mode at start: the CLI
+#                    (tankie-serial.py, manual tests) counts as a human source.
+#                    Invalid values fall back to false, with a warning.
+#
+# The modes and maintenance can be changed at runtime by the UI (socket
+# commands `control` and `maintenance`). Until the Pi UI exists (#198), change
+# them here and restart the bridge. Every drive-mode change stops the tank.
+# A stop while drive mode is ai is the kill switch: it stops the tank and
+# switches drive mode to human. It comes from the UI, or from the CLI while
+# maintenance mode is on. A CLI stop without maintenance is rejected.
+#
+# The automatic failsafes (command timeouts above, the ESP 1 s serial
+# watchdog) stay active in both modes.
+# ---------------------------------------------------------------------------
+control_start:
+  drive: human
+  camera: human
+maintenance_start: false
+
 # ---------------------------------------------------------------------------
 # Ack verification (issue #106)
 #

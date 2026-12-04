@@ -19,15 +19,19 @@
   layer: bridge
   title: "long soak (60 s drive)"
   safety: med
-  setup: [{cmd: stop}]
-  # src cli (human): not clamped by auto_profile. Speed 40 equals the AI limit.
-  action: {cmd: drive, speed: 40, steer: 0, settle_s: 60, src: cli}
+  # Speed 40 equals the AI limit. Issue #193: src ai needs drive mode ai (setup),
+  # and the teardown is the kill switch (stop from ui). A cli drive would be
+  # stopped 500 ms after its last refresh (human timeout). Note: the bridge's
+  # AI command timeout (5 s) stops any drive that gets no new `drive` command,
+  # so this single drive stops after ~5 s, as it did before #193.
+  setup: [{cmd: stop, src: ui}, {cmd: control, drive: ai, src: ui}]
+  action: {cmd: drive, speed: 40, steer: 0, settle_s: 60, src: ai}
   observe:
     expected: "Drive for 60 s: battery drains smoothly, no thermal shutdown, no false watchdog."
     auto:
       - path: reply.ok
         eq: true
-  teardown: [{cmd: stop}]
+  teardown: [{cmd: stop, src: ui}]
 
 - id: S7-04
   layer: bridge
@@ -41,6 +45,8 @@
   layer: ai_control
   title: "full-stack AI drive (corridor)"
   safety: med
+  setup: [{layer: bridge, cmd: stop, src: ui}, {layer: bridge, cmd: control, drive: ai, camera: ai, src: ui}]
+  teardown: [{layer: bridge, cmd: stop, src: ui}]
   action: {instruction: "Drive forward down the corridor and stop at the obstacle.", duration_s: 30}
   observe:
     expected: "The AI drives through a simple corridor, observes, decides, and stops on the obstacle."

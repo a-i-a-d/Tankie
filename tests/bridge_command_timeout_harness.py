@@ -69,6 +69,12 @@ def make_bridge(**overrides):
     cfg = dict(mod.DEFAULTS)
     cfg["state_file"] = os.path.join(sandbox, "state.json")
     cfg["socket_path"] = os.path.join(sandbox, "bridge.sock")
+    # Issue #193: src-less commands count as cli. Maintenance mode is on so
+    # they pass the gate; AI-source tests switch the modes explicitly.
+    cfg["maintenance_start"] = True
+    # No real ESP here: a 500 ms ack wait would run past the 500 ms human
+    # timeout (issue #193) and make T6 stop the drive by itself.
+    cfg["ack_timeout_ms"] = 10
     cfg.update(overrides)
     b = mod.Bridge(cfg)
     b._send_line = lambda obj: (sent.append(obj), True)[1]  # capture, no real serial

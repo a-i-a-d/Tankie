@@ -76,7 +76,7 @@ that"):
   title: "auto_profile clamp: AI speed limit (issue #31, #192)"
   safety: med                  # low | med | high (gates --max-safety)
   setup:    [{cmd: stop}]      # optional best-effort pre-steps
-  action:   {cmd: drive, speed: 200, steer: 0, settle_s: 2, src: ai}  # src picks the profile (default cli = human)
+  action:   {cmd: drive, speed: 200, steer: 0, settle_s: 2, src: ai}  # src picks the source class (default cli = human, see "Bridge modes")
   observe:
     expected: "Tests the AI speed limit: a speed of 200 from src ai is clamped to the auto_profile max_speed (40)…"
     auto:                            # machine-checkable assertions (optional)
@@ -90,7 +90,57 @@ Assertion operators: `eq`, `ne`, `gt`, `lt`, `gte`, `lte`, `contains`, and
 missing path is a **failure** — a test that cannot find the evidence it asserts
 on is not passing.
 
+### Bridge modes for manual tests (issue #193)
+
+The bridge only lets the CLI source (`src: cli`, the default for these
+actions) drive when **maintenance mode is on** and the matching mode is
+**human**. The AI-source tests need **drive mode `ai`** (and camera mode `ai`
+where they move the camera). Without this setup the bridge replies
+`{"ok": false, "code": "mode", ...}` and the test fails on its `reply.ok`
+check; that is the gate working, not a bridge fault.
+
+| Specs | Source | Needs |
+|-------|--------|-------|
+| bridge S2-01, S2-02, S2-05 to S2-09, soak S7-03 setup `stop` | `cli` | maintenance on; drive and camera mode human |
+| bridge S2-03, S2-04, S2-10, soak S7-03 | `ai` | drive mode `ai` (setup switches it with `control`, src ui) |
+| ai_control S5-04 to S5-07, soak S7-05 (drive/camera instructions) | `ai` | drive and camera mode `ai`, set by setup steps with `layer: bridge` |
+| brain S6-17 (`fakes: false`, the live brain) | `brain` | drive and camera mode `ai`, same setup |
+
+The AI-source specs set these modes in `setup` and end with a **kill switch**
+teardown (`{layer: bridge, cmd: stop, src: ui}`), which stops the tank and puts
+drive mode back to human. Specs with `fakes: true` (brain) use a fake bridge
+and need no setup. A stop with maintenance on, from `cli`, is also the kill
+switch in ai mode. Human drives are stopped by
+the bridge 500 ms after the last refresh, so a single `cli` drive only moves
+briefly (S2-02).
+
+Until the Pi UI (#198) exists, set this up in the bridge config and restart it:
+
+```yaml
+# /etc/tankie/serial_bridge.yaml (on the tank Pi)
+maintenance_start: true          # the CLI counts as a human source
+control_start:
+  drive: human                   # AI tests switch this to ai themselves
+  camera: human
+```
+
+```bash
+sudo systemctl restart tankie-serial     # the bridge daemon
+```
+
+Set `maintenance_start` back to `false` (and restart) when the manual run is
+done, so the CLI gate is closed again. The bridge log (`journalctl -u
+tankie-serial`) shows each rejected command as `rejected: ...`.
+
 ### Safety
+
+* Setup and teardown steps go to the case's layer adapter. A step can name
+  its own layer with `layer:`, e.g. `{layer: bridge, cmd: control, drive: ai,
+  src: ui}` under a brain or ai_control case.
+* The Ctrl-C emergency stop sends `{"cmd": "stop", "src": "ui"}` to the bridge
+  and prints the reply. It is accepted in both modes, and in ai mode it is the
+  kill switch. If the bridge does not confirm it, the run prints
+  `EMERGENCY STOP NOT CONFIRMED`: stop the tank by hand.
 
 * `--i-confirm-tank-is-clear` is **required** before any motion test (safety
   `med`/`high`) runs.

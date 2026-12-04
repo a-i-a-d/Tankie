@@ -172,6 +172,67 @@ are the same as before.
 `max_steer`. Before this change `auto_profile` clamped every socket `drive`;
 now manual/CLI/UI drives are not clamped by `auto_profile`.
 
+## Bridge socket: control modes, maintenance, kill switch (issue #193)
+
+Who may drive and aim the camera is decided by the bridge. Two modes, one for
+the drive and one for the camera, each `ai` or `human`:
+
+| Mode    | Owners of drive (and camera, for the camera mode)                 |
+|---------|-------------------------------------------------------------------|
+| `ai`    | AI sources only: `brain`, `ai`                                    |
+| `human` | `ui`; `cli` too while maintenance mode is on                      |
+
+- Start values come from `control_start` (default `{drive: human, camera: human}`)
+  and `maintenance_start` (default `false`) in `serial_bridge.yaml`. An invalid
+  value falls back to `human` / `false` with a warning in the bridge log.
+- **Maintenance mode** is a UI toggle, off by default. While it is on, `cli`
+  counts as a human source. Manual tests and `tankie-serial.py` need it.
+- **Only `src: ui` may switch modes**: `control` and `maintenance`. Every
+  drive-mode change stops the tank and clears the active drive. A camera-only
+  change writes no stop.
+- **Kill switch:** a `stop` while drive mode is `ai`, from `ui` or from `cli`
+  with maintenance on, stops the tank, switches drive mode to `human` and clears
+  the active drive. The reply carries the new `control`. The camera mode is
+  unchanged. A `cli` stop without maintenance is rejected.
+- `stop` from an AI source is accepted in `ai` mode and rejected in `human` mode
+  (no automated stops in human mode). `stop` from `cli` needs maintenance mode;
+  in `ai` mode it is the kill switch (see above).
+- `state` is always allowed. `set_wifi`, `get_wifi` and `reboot` are allowed from
+  `ui`, or from `cli` with maintenance on, never from AI sources. `watchdog-test`
+  is allowed only from `cli` with maintenance on.
+
+Commands (one JSON object per line):
+
+```
+{"cmd":"control","drive":"ai","camera":"human","src":"ui"}   # either key may be left out
+{"cmd":"maintenance","enabled":true,"src":"ui"}
+```
+
+- `control` replies `{"ok":true,"control":{"drive":"ai","camera":"human"}}`.
+  An invalid mode value replies `{"ok":false,"error":"control drive must be ai or human"}`.
+- `maintenance` replies `{"ok":true,"maintenance":true}`. Turning it off while
+  `cli` is driving also clears the drive and sends a stop.
+- Both publish `control` and `maintenance` to the state file (see below).
+
+**Rejections:** a command that the mode does not allow gets
+
+```
+{"ok":false,"error":"drive is in ai mode; src=cli may not drive","code":"mode"}
+```
+
+Nothing is written to the ESP, and `last_command` is not updated. The bridge
+logs the rejection at info level, at most about once a second, since the brain
+may retry at 10 Hz.
+
+**Human command timeout:** the active drive remembers its source class. A drive
+from a human source (`ui`, `cli`) is stopped after `command_timeout_ms_human`
+(default 500 ms) without a new `drive`; an AI drive after `command_timeout_ms`
+(5 s). These automatic stops, and the ESP's 1 s serial watchdog, stay active in
+both modes. The check runs once per keep-alive tick (250 ms), so a human drive
+stops 500–750 ms after the last refresh.
+
+**State:** the state file has `control: {drive, camera}` and `maintenance`.
+
 ## Pi-side bridge (`raspberry_pi/serial_bridge/`)
 
 - `bridge.py` — daemon holding the control link (`/dev/ttyS0` by default):

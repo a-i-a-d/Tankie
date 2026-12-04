@@ -52,6 +52,9 @@ def make_bridge():
     cfg = dict(mod.DEFAULTS)
     cfg["state_file"] = os.path.join(sandbox, "state.json")
     cfg["socket_path"] = os.path.join(sandbox, "bridge.sock")
+    # Issue #193: src-less commands count as cli. Maintenance mode is on so
+    # they pass the gate; AI-source tests switch the modes explicitly.
+    cfg["maintenance_start"] = True
     b = mod.Bridge(cfg)
     def _capture(obj):
         sent.append(obj)

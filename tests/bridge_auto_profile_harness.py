@@ -59,6 +59,9 @@ def make_bridge(auto_profile):
     cfg["state_file"] = os.path.join(sandbox, "state.json")
     cfg["socket_path"] = os.path.join(sandbox, "bridge.sock")
     cfg["auto_profile"] = auto_profile
+    # Issue #193: src-less commands count as cli, which needs maintenance mode.
+    # The start mode is human; AI blocks switch with set_modes().
+    cfg["maintenance_start"] = True
     b = mod.Bridge(cfg)
     def _capture(obj):
         sent.append(obj)
@@ -68,6 +71,17 @@ def make_bridge(auto_profile):
         return True
     b._send_line = _capture
     return b
+
+
+def set_modes(b, cls):
+    """Switch drive and camera to the mode of a source class (issue #193).
+
+    Sent as src=ui, the only source allowed to switch. Callers clear `sent`
+    after this, so the stop line a drive-mode change writes is not counted.
+    """
+    mode = "ai" if cls == "ai" else "human"
+    res = b._dispatch({"cmd": "control", "drive": mode, "camera": mode, "src": "ui"})
+    check(res.get("ok") is True, "control -> %s mode: %r" % (mode, res))
 
 
 # --- T1: _clamp_drive clamps speed + steer ----------------------------------
@@ -96,6 +110,7 @@ check(b._clamp_drive(255, 255) == (255, 255, None), "missing enabled: passes")
 # --- T3: _dispatch drive returns clamped reply -------------------------------
 print("T3: _dispatch drive clamps + reports clamped in reply")
 b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+set_modes(b, "ai")
 sent.clear()
 res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "ai"})
 check(res.get("ok") is True, "drive ok: " + repr(res))
@@ -171,6 +186,7 @@ check(csrc({"src": None}) == ("cli", "human"), "null src -> cli/human")
 print("T7: auto_profile clamps AI sources (brain, ai) only")
 b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
 for src in ("brain", "ai"):
+    set_modes(b, "ai")
     sent.clear()
     res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": src})
     check(res.get("clamped") == {"speed": 40, "steer": 100},
@@ -201,6 +217,7 @@ for extra in ({"src": "ui"}, {"src": "cli"}, {}):
     check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 20, "steer": -30},
           "%r clamped line on the wire: %r" % (extra, sent))
 # AI sources keep their own profile (auto_profile 40/100), not human_profile.
+set_modes(b, "ai")
 sent.clear()
 res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "ai"})
 check(res.get("clamped") == {"speed": 40, "steer": 100},
@@ -235,6 +252,7 @@ def keepalive_drives(bridge, n):
 
 b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
 b.cfg["human_profile"] = {"enabled": True, "max_speed": 20, "max_steer": 30}
+set_modes(b, "ai")
 b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "brain"})
 drives = keepalive_drives(b, 3)
 check(len(drives) >= 3 and all(d == {"cmd": "drive", "speed": 40, "steer": 100}
@@ -268,6 +286,7 @@ for cmd in ({"cmd": "drive", "speed": 10, "steer": 0},
             {"cmd": "sweep", "axis": "pan", "from": 0, "to": 90, "steps": 3},
             {"cmd": "stop"}):
     for src in ("brain", "ai", "ui", "cli"):
+        set_modes(b, "ai" if src in ("brain", "ai") else "human")
         sent.clear()
         b._dispatch(dict(cmd, src=src))
         check(sent and all("src" not in m for m in sent),

@@ -5,6 +5,13 @@
 # the default src cli is a human source, clamped only if human_profile is
 # enabled (off by default). Drives in this file that are at or below 40 are
 # safe either way; S2-03 tests the AI clamp with src ai.
+#
+# Modes (issue #193): the bridge only accepts src cli while maintenance mode is
+# on, and then only while drive/camera mode is human. The AI-source tests
+# (S2-03, S2-04, S2-10) need drive mode ai: they switch it with `control` (src
+# ui) in setup and end with a kill switch (`stop` from ui), which puts drive
+# mode back to human. Setup for all of this: tests/manual/README.md ("Bridge
+# modes for manual tests").
 - id: S2-01
   layer: bridge
   title: "daemon up (socket + state + link)"
@@ -22,46 +29,54 @@
   layer: bridge
   title: "drive via socket"
   safety: med
-  setup: [{cmd: stop}]
+  setup: [{cmd: stop, src: ui}]
   # Sub-limit speed (30 <= 40), so it is safe even though src cli is not
-  # clamped by auto_profile. The AI clamp itself is S2-03.
+  # clamped by auto_profile. The AI clamp itself is S2-03. Issue #193: a
+  # human drive is stopped by the bridge 500 ms after its last refresh
+  # (command_timeout_ms_human), so the tank moves only briefly here.
   action: {cmd: drive, speed: 30, steer: 0, settle_s: 2, src: cli}
   observe:
-    expected: "Tank moves forward at speed 30; the bridge reply is ok and last_command reflects the drive."
+    expected: "Tank moves forward at speed 30 and stops by itself about 500 ms later (human command timeout, #193). The bridge reply is ok and last_command reflects the drive. Needs maintenance mode on and drive mode human."
     auto:
       - path: reply.ok
         eq: true
       - path: state.last_command.speed
         eq: 30
-  teardown: [{cmd: stop}]
+  teardown: [{cmd: stop, src: ui}]
 
 - id: S2-03
   layer: bridge
   title: "auto_profile clamp: AI speed limit (issue #31, #192)"
   safety: med
-  setup: [{cmd: stop}]
   # src ai = an AI source, so auto_profile (max_speed 40) applies. Without
   # it, the adapter would send src cli and this drive would be unclamped.
+  # Issue #193: an AI drive needs drive mode ai. Setup switches it (src ui);
+  # teardown is the kill switch (stop from ui), which also puts drive mode back
+  # to human.
+  setup: [{cmd: stop, src: ui}, {cmd: control, drive: ai, src: ui}]
   action: {cmd: drive, speed: 200, steer: 0, settle_s: 2, src: ai}
   observe:
-    expected: "Tests the AI speed limit: a speed of 200 from an AI source (src ai) is clamped to the auto_profile max_speed (40). The reply carries a clamped value and the tank moves slowly. If the tank moves at full speed, the AI clamp is not applied: stop it at once."
+    expected: "Tests the AI speed limit: a speed of 200 from an AI source (src ai) is clamped to the auto_profile max_speed (40). The reply carries a clamped value and the tank moves slowly. If the tank moves at full speed, the AI clamp is not applied: stop it at once. If the reply is code mode, drive mode is not ai (see the README setup)."
     auto:
       - path: reply.clamped.speed
         eq: 40
-  teardown: [{cmd: stop}]
+  teardown: [{cmd: stop, src: ui}]
 
 - id: S2-04
   layer: bridge
   title: "keep-alive (tank keeps moving without re-sending)"
   safety: med
-  setup: [{cmd: stop}]
-  action: {cmd: drive, speed: 40, steer: 0, settle_s: 3, src: cli}
+  # Issue #193: this is an AI drive (src ai, drive mode ai). A human drive is
+  # stopped 500 ms after its last refresh, so it cannot test this. The AI
+  # command timeout (5 s) is longer than the 3 s settle window.
+  setup: [{cmd: stop, src: ui}, {cmd: control, drive: ai, src: ui}]
+  action: {cmd: drive, speed: 40, steer: 0, settle_s: 3, src: ai}
   observe:
-    expected: "After issuing one drive, the tank KEEPS moving for the settle window (the bridge re-arms the ESP watchdog every 250 ms)."
+    expected: "After issuing one AI drive, the tank KEEPS moving for the settle window (the bridge re-arms the ESP watchdog every 250 ms)."
     auto:
       - path: reply.ok
         eq: true
-  teardown: [{cmd: stop}]
+  teardown: [{cmd: stop, src: ui}]
 
 - id: S2-05
   layer: bridge
@@ -78,7 +93,8 @@
   layer: bridge
   title: "stop clears keep-alive"
   safety: low
-  action: {cmd: stop}
+  # src ui: accepted in either drive mode (in ai mode it is the kill switch).
+  action: {cmd: stop, src: ui}
   observe:
     expected: "`stop` halts the tank and clears the active drive (no further keep-alive re-sends)."
     auto:
@@ -119,8 +135,10 @@
   layer: bridge
   title: "command timeout safety net (issue #98)"
   safety: med
-  setup: [{cmd: stop}]
-  action: {cmd: drive, speed: 40, steer: 0, settle_s: 1, src: cli}
+  # Issue #193: this is the AI timeout (command_timeout_ms, 5 s), so it is an
+  # AI drive (src ai, drive mode ai). A human drive uses the 500 ms human timeout.
+  setup: [{cmd: stop, src: ui}, {cmd: control, drive: ai, src: ui}]
+  action: {cmd: drive, speed: 40, steer: 0, settle_s: 1, src: ai}
   observe:
     expected: >
       Drive for ~1 s, then let the client go silent (send no further `drive`
@@ -132,4 +150,4 @@
     auto:
       - path: reply.ok
         eq: true
-  teardown: [{cmd: stop}]
+  teardown: [{cmd: stop, src: ui}]
