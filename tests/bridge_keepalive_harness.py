@@ -431,6 +431,55 @@ check(acquired, "_active_drive_lock is not left held after the failed drive")
 if acquired:
     b._active_drive_lock.release()
 
+# --- K9: the drive ack wait runs OUTSIDE _active_drive_lock -----------------
+# If the ack wait were inside the lock, a drive would hold it for up to
+# ack_timeout_ms while the ESP is silent, blocking the keep-alive and
+# _check_command_timeout. Here no ack arrives until the test has tried to take
+# the lock: correct code frees it immediately, so acquire() succeeds while the
+# dispatch is still waiting. The ack is always sent before the thread is
+# joined, so nothing is left hanging if a check fails.
+print("K9: the drive ack wait runs outside _active_drive_lock")
+b = make_bridge(ack_timeout_ms=5000)
+reset_sent()
+k9_line = {}
+k9_line_evt = threading.Event()
+orig_send_k9 = b._send_line
+
+
+def record_k9(obj):
+    ok = orig_send_k9(obj)
+    if obj.get("cmd") == "drive" and "id" in obj and not k9_line_evt.is_set():
+        k9_line["line"] = obj
+        k9_line_evt.set()
+    return ok
+
+
+b._send_line = record_k9
+k9_result = {}
+k9_disp = threading.Thread(
+    target=lambda: k9_result.update(r=b._dispatch({"cmd": "drive", "speed": 30, "steer": 0})),
+    name="k9-dispatch", daemon=True)
+k9_disp.start()
+try:
+    check(k9_line_evt.wait(timeout=5), "dispatch wrote its client drive (with an id)")
+    alive_before = k9_disp.is_alive()
+    got_lock = b._active_drive_lock.acquire(timeout=1.0)
+    alive_during = k9_disp.is_alive()
+    if got_lock:
+        b._active_drive_lock.release()
+    check(alive_before and alive_during,
+          "dispatch is still waiting for its ack while the lock is tested")
+    check(got_lock,
+          "_active_drive_lock is free while a drive awaits its ack (ack wait is outside the lock)")
+finally:
+    # Always answer the ack so the dispatch thread finishes, whatever the checks did.
+    b._on_ack({"type": "ack", "seq": 51, "id": k9_line.get("line", {}).get("id")})
+    k9_disp.join(timeout=5.0)
+check(not k9_disp.is_alive(), "hang guard: dispatch returned after its ack")
+r9 = k9_result.get("r") or {}
+check(r9.get("ok") is True and r9.get("seq") == 51,
+      "drive result is ok:true with the ack's seq 51: %r" % r9)
+
 print()
 if failures:
     print("FAILED: %d check(s) failed" % len(failures))
