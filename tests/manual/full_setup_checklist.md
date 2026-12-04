@@ -8,9 +8,8 @@ are in order, and later steps assume the earlier ones passed.
 
 - Tick each box with `[x]` as you go. If a step fails, fix it before you move on.
 - `Expected` is what you should see. `If it fails` gives the first place to look.
-- Items marked **(after PR #218)** need the config-tab branch merged, and
-  **(after PR #220)** need the `set_wifi` ack branch merged. On `main` they do
-  not work yet.
+- Steps marked **(until #199 part 2)** are workarounds for a gap that #199 part 2
+  closes. Do them as written until then.
 - Commands run on the Pi unless a step says otherwise. Run them from the repo
   checkout, the one that contains `raspberry_pi/` and `tests/`.
 - Sections 6 to 8 move the tank. Keep it on a clear surface, and be ready to
@@ -101,7 +100,8 @@ toolchain first (see the prerequisites in
 
 - [ ] **Run the installer from the checkout.** The ESP sketch path comes from
   the checkout that runs `setup.sh`, so run it from there. Add `--reset-config`
-  only when you want the serial and brain configs replaced (each is backed up with a timestamp).
+  only when you want the serial and brain configs replaced. Each old file is kept next to it as
+  `<name>.bak.<random>`, and the new file is written in its place.
   ```bash
   cd raspberry_pi
   sudo bash setup.sh                     # keeps existing configs
@@ -131,14 +131,22 @@ toolchain first (see the prerequisites in
   Expected: `all checks passed` and exit code 0. This is a static check of the
   files. It does not start anything.
   If it fails: the message names the file to fix.
-- [ ] **The config file permissions (after PR #218).**
+- [ ] **The config file permissions.**
   ```bash
   stat -c '%a %U:%G %n' /etc/tankie /etc/tankie/brain.yaml /etc/tankie/serial_bridge.yaml /etc/tankie/ui.yaml /etc/tankie/mediamtx.yml /etc/tankie/flash.env
   ```
   Expected: `/etc/tankie` is `1775 root:pi`. `brain.yaml` and `serial_bridge.yaml` are `644 pi:pi`.
   `ui.yaml` is `600 pi:pi`. `mediamtx.yml` and `flash.env` stay `root`.
-  On `main` today, `ui.yaml` is `640 root:pi`.
   If it fails: re-run `sudo bash setup.sh`. Re-runs fix the owners and modes.
+- [ ] **`flash.env` is a root-owned regular file.** The flash scripts read it as shell code, so they
+  ignore it when it is a symlink, not owned by root, or group- or world-writable.
+  ```bash
+  stat -c '%a %U:%G %F' /etc/tankie/flash.env
+  ```
+  Expected: `644 root:root regular file`.
+  If it fails: a flash script prints `warning: ignoring /etc/tankie/flash.env: ...`. Fix it with
+  `sudo chown root:root /etc/tankie/flash.env && sudo chmod 0644 /etc/tankie/flash.env`, or re-run `setup.sh`
+  (it removes a symlink, and stops with a message for other odd files).
 
 ## 4. Bridge sanity
 
@@ -201,7 +209,7 @@ toolchain first (see the prerequisites in
   ```
   Expected: `401` without login. With login, a JSON object with the bridge state.
   If it fails: the `401` on the second command means the password is not `Tankie`.
-- [ ] **Change the password (CLI, on `main`).** Prompts twice, then a restart.
+- [ ] **Change the password (CLI).** Prompts twice, then a restart.
   ```bash
   sudo tankie-ui set-password
   sudo systemctl restart tankie-ui
@@ -210,10 +218,11 @@ toolchain first (see the prerequisites in
   fails and the new one works. Passwords must be 8 to 256 characters. YAML comments in
   `ui.yaml` are lost on the write.
   If it fails: a short password gives `password must be at least 8 characters`.
-- [ ] **Change the password (config tab, after PR #218).** Config tab → **UI** →
-  **Current password** and **New password** (8 to 256 characters), then **Save UI**.
-  Expected: no restart. You are asked to log in again with the new password.
-  If it fails: the message next to the field names the problem. Nothing is written when validation fails.
+- [ ] **Change the password (config tab).** Config tab → **UI** → **Login**: enter **Current password**
+  and **New password** (8 to 256 characters), and **Repeat new password**, then **Save UI**.
+  Expected: no restart. The message reads `saved; the new login applies now. Log in again with the new credentials.`
+  The browser's open control connections are closed, so log in again.
+  If it fails: a wrong current password shows `wrong password`. A validation error sits next to its field, and nothing is written.
 
 ## 6. Control tab, human driving
 
@@ -267,18 +276,19 @@ Start with drive and camera in **Human** and maintenance **off**. These are the 
   Expected: the tank stops when the heartbeat is lost. After you reconnect it does
   **not** move on its own. The banner says `Driver lost` and asks you to take over.
   If it fails: this is a safety bug. Press **STOP** at once and check the UI log.
-- [ ] **Killing the bridge while driving does not drive the tank away.** Drive forward, then
-  **release the stick**, and only then run this on the Pi:
+- [ ] **Bridge outage, stick released: no motion after recovery.** Drive forward, then
+  **release the stick**. Only then run this on the Pi:
   ```bash
   sudo systemctl kill -s SIGKILL tankie-serial
   ```
-  Expected: the tank is already stopped, or stops at once (the ESP's 1 s serial watchdog).
-  systemd restarts the bridge (`Restart=always`). After the restart the tank does not move,
-  and the stick stays at neutral until you move it again.
-  If it fails: press **STOP**, then check `journalctl -u tankie-serial -n 100`.
-  **Note:** the driver role is kept through a bridge outage. A stick that is still held
-  when the bridge returns sends fresh input, so the tank drives again. Always release the
-  stick first in this test.
+  Expected: the tank is stopped. systemd restarts the bridge (`Restart=always`). The tank does
+  not move when the bridge is back, and it moves again only when you move the stick.
+  If it fails: press **STOP**, then check `journalctl -u tankie-serial -n 100`. This case must hold.
+- [ ] **Bridge outage, stick held: driving resumes.** Drive forward, keep the stick held, and run
+  the same `kill` command.
+  Expected: the tank stops during the outage (the ESP's 1 s serial watchdog). When the bridge is back,
+  the tank drives again while the stick is still held. You stay the driver through the outage, and
+  this is expected: the stick sends fresh input. Release the stick to stop.
 
 ## 7. AI mode
 
@@ -357,9 +367,9 @@ The CLI (`tankie-serial`) counts as a human source only while maintenance is on.
 - [ ] **Turn maintenance off when done.** Untick the checkbox.
   Expected: `"maintenance": false` in `tankie-serial state`.
 
-## 9. Config tab (after PR #218)
+## 9. Config tab
 
-Saved values take effect after the service restarts, except the **UI** group.
+Saved **Brain** and **Bridge** values take effect after the service restarts. The **UI** group applies at once.
 
 - [ ] **A brain setting, after a restart.** Config tab → **Brain** → change **Reflex loop (Hz, 1–50)** → **Save brain**.
   Expected: the message `saved; restart tankie-brain to apply (sudo systemctl restart tankie-brain)`.
@@ -372,7 +382,8 @@ Saved values take effect after the service restarts, except the **UI** group.
   Expected: the new value is in the file and in the `brain starting` line.
   If it fails: a bad value shows an error next to the field and nothing is written.
 - [ ] **A bridge speed limit is clamped.** Config tab → **Bridge** → under **Human drive limits**
-  tick **Limit human drive**, set its **Max speed** to `20`, **Save bridge**. Then:
+  tick **Limit human drive**, set its **Max speed** to `20`, **Save bridge**. The message reads
+  `saved; restart tankie-serial to apply (sudo systemctl restart tankie-serial)`. Then:
   ```bash
   sudo systemctl restart tankie-serial
   tankie-serial drive --speed 100 --steer 0       # maintenance on, drive Human
@@ -382,6 +393,9 @@ Saved values take effect after the service restarts, except the **UI** group.
   The AI limit (`auto_profile`) is checked by manual spec S2-03, which needs drive in AI mode:
   `python3 tests/manual/run_manual.py --suite bridge --filter S2-03`.
   If it fails: the reply has no `clamped` key. Check `human_profile` in `/etc/tankie/serial_bridge.yaml`.
+- [ ] **The human command timeout is range-checked.** Config tab → **Bridge** → **Human command timeout (ms, 400–2000)**:
+  enter `100`, then **Save bridge**.
+  Expected: the field shows an error, and nothing is saved (`/etc/tankie/serial_bridge.yaml` is unchanged).
 - [ ] **`on_driver_disconnect` applies at once.** Config tab → **UI** → **When the driver's browser goes away** →
   **Stop, then hand drive to the AI** → **Save UI**. No restart.
   Expected: when the driving browser closes, the tank stops and drive switches to AI.
@@ -398,17 +412,17 @@ Saved values take effect after the service restarts, except the **UI** group.
   Rules: the user is 1 to 32 printable ASCII characters with no `:`. The password is 4 to 64
   printable ASCII characters. The password is never a command-line argument.
   If it fails: `"code": "mode"` means maintenance is off. A reply with an error means one of the rules above is broken.
-- [ ] **Update the flash config on the Pi.** Put the new values in `/etc/tankie/flash.env`. It is
-  sourced last, so it wins over `flash.conf`. Do not put the password in the repo.
-  ```bash
-  sudo nano /etc/tankie/flash.env
-  # add:  OTA_USER=<name>   and   OTA_PASS=<password>
-  ```
-  Expected: the two lines are in `flash.env`.
-  If it fails: the file is root-owned, so edit it with `sudo`. See the known limits below for its mode.
+- [ ] **Set the new login for the flash scripts.** `flash_ota.sh` takes the login from one of these:
+  - `OTA_USER` and `OTA_PASS` in `raspberry_pi/conf/flash.conf`, in your checkout. Do not commit this file.
+  - Or, for one run, in the environment: `OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
+    This keeps the password out of any file.
+
+  Using `/etc/tankie/flash.env` also works, but the file is readable by every user (see the known limits).
+  If you use it, keep it root-owned and not group- or world-writable (section 3), and edit it with `sudo`.
+  Expected: the flash script uses the new values. The `warning: ignoring` line does not appear.
 - [ ] **OTA flash works with the new login.** Use the ESP's address: its DHCP lease on
-  your router, or `192.168.4.1` if the ESP is on the `tankie-esp` AP. (`tankie-serial wifi`
-  does not show the address on `main`.)
+  your router, or `192.168.4.1` if the ESP is on the `tankie-esp` AP. `tankie-serial wifi`
+  does not show the address yet (fixed with #199 part 2).
   ```bash
   OTA_URL=http://<esp-ip>/update bash raspberry_pi/flash_ota.sh
   ```
@@ -425,15 +439,16 @@ Saved values take effect after the service restarts, except the **UI** group.
   If it fails: check `/tmp/tankie-ota-test.log` and `/tmp/tankie-ota-serial.log`.
   **The test joins the `tankie-esp` AP, so the Pi drops its normal Wi-Fi and SSH while it runs.**
   That is why it runs in the background.
-- [ ] **set_wifi reports the ESP's errors (after PR #220).** Maintenance on. A password of 65
+- [ ] **set_wifi reports the ESP's errors.** Maintenance on. A password of 65
   characters is longer than the ESP allows (64):
   ```bash
   tankie-serial wifi --ssid tankie-lan --pass "$(printf 'x%.0s' $(seq 65))"
   tankie-serial state          # link_up stays true: the ESP did not reboot
   ```
-  Expected: `"ok": false` with `ESP rejected set_wifi: code=range field=pass`. Nothing is stored and the ESP does not reboot.
-  If it fails: check that PR #220 is merged. On `main` the bridge replies `ok: true` before the ESP answers.
-- [ ] **A Wi-Fi reset keeps the OTA login (after PR #220).** This clears the saved Wi-Fi, so
+  Expected: `"ok": false`, `"code": "range"`, `"field": "pass"`, and the error
+  `ESP rejected set_wifi: code=range field=pass`. Nothing is stored and the ESP does not reboot.
+  If it fails: the firmware may be older than this tree. Check `proto_ok` and re-flash (section 2) if needed.
+- [ ] **A Wi-Fi reset keeps the OTA login.** This clears the saved Wi-Fi, so
   you must set it again afterwards.
   ```bash
   tankie-serial wifi --reset
@@ -496,17 +511,17 @@ Measures the software part of the control path. It never moves the tank. Read
 - [ ] **Not yet available: the brain's live state in the Control tab (#210).** The page shows
   `not published by the brain yet`. Nothing to test.
 - [ ] **Not yet available: ESP Wi-Fi and the OTA password in the Config tab (part 2 of #199).**
-  The ESP card in the Config tab says `coming soon` (after PR #218). Use the CLI steps in section 10.
+  The ESP card in the Config tab says `coming soon`. Use the CLI steps in section 10.
 - [ ] **Known limit: `/ota/metadata` is not guarded.** It returns hardware info without a login.
   See [OTA](../../docs/ota.md).
 - [ ] **Known limit: no control when the Pi is down.** The ESP stops after its 1 s watchdog. Nothing else
   can drive it. This is accepted.
 - [ ] **Known limit: the UI user can write the three editable configs (#219).** A root helper is planned.
   Until it lands, a compromised UI process can change `brain.yaml`, `serial_bridge.yaml` and `ui.yaml`.
-- [ ] **Known limit: a password in `flash.env` is readable.** `setup.sh` writes `flash.env` with mode `0644`,
-  and the flash scripts source it, so whoever runs them must read it. If you put `OTA_PASS` there (section 10),
-  any user on the Pi can read it. Alternative: leave `OTA_PASS` out of `flash.env` and set it for each run,
-  `OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`, which keeps it out of the file (it still goes into your shell history).
+- [ ] **Known limit (until #199 part 2): the OTA password in `flash.env` is readable by all users.**
+  `setup.sh` writes `flash.env` as `0644`, root-owned. A password in it can be read by any user on the Pi.
+  Keep the password in `raspberry_pi/conf/flash.conf` in your checkout (do not commit it) or in the
+  environment for each run (section 10), as [docs/ota.md](../../docs/ota.md#upload-via-elegantota) says.
 
 ### Reporting results
 

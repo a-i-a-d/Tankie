@@ -20,9 +20,13 @@ Arduino IDE:
 ### Upload via ElegantOTA
 The OTA pages need a login (HTTP Basic, issue #201). The default is user
 `Tankie`, password `Tankie`. **Change both defaults.** Set your own login with
-`tankie-serial.py ota-auth --user <name>` (see below), and set the same values
-in `raspberry_pi/conf/flash.conf` (`OTA_USER` / `OTA_PASS`) or
-`/etc/tankie/flash.env` for `flash_ota.sh`.
+`tankie-serial ota-auth --user <name>` (see below; `tankie-serial` is the installed
+name, and `tankie-serial.py` is the same script in `raspberry_pi/serial_bridge/`).
+Then give `flash_ota.sh` the same values, either in `raspberry_pi/conf/flash.conf`
+(`OTA_USER` / `OTA_PASS`) in your checkout, without committing that file, or in the
+environment for one run: `OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
+`/etc/tankie/flash.env` also works, but it is readable by every user on the Pi (mode
+`0644`), so do not put the password there until #199 part 2 lands.
 
 The login guards `/update`, `/ota/start`, `/ota/upload` and `/ota/powersave`.
 `/ota/metadata` is **not** guarded by ElegantOTA: it returns hardware info and
@@ -60,8 +64,8 @@ Maintenance mode must be on (`maintenance_start: true` in
 `serial_bridge.yaml`, or the bridge's maintenance toggle):
 
 ```bash
-tankie-serial.py ota-auth --user alice     # prompts for the password (no echo)
-printf '%s\n' "$PW" | tankie-serial.py ota-auth --user alice   # or read one line from stdin
+tankie-serial ota-auth --user alice     # prompts for the password (no echo)
+printf '%s\n' "$PW" | tankie-serial ota-auth --user alice   # or read one line from stdin
 ```
 
 The password is never a command-line argument (that would show in `ps`), and
@@ -75,7 +79,7 @@ changes the login.
 
 ### Forgotten OTA password
 Recover it the same way: with the Pi's bridge, maintenance mode on, run
-`tankie-serial.py ota-auth --user <name>` and enter the new password. The config
+`tankie-serial ota-auth --user <name>` and enter the new password. The config
 tab (#199) will do this later. The ESP has no read-back, so the password cannot
 be shown. Set the new values in `flash.conf` too.
 

@@ -39,7 +39,7 @@
     { "id": "sub-brain-tests", "path": "../tests/brain/README.md", "kind": "subreadme", "title": "Brain tests", "description": "Offline AI brain test suite." },
     { "id": "sub-manual-tests", "path": "../tests/manual/README.md", "kind": "subreadme", "title": "Manual / hardware tests", "description": "Hardware-only acceptance tests." },
     { "id": "sub-vlm-benchmark", "path": "../tools/vlm-benchmark/README.md", "kind": "subreadme", "title": "VLM benchmark", "description": "Vision-language model benchmark tool." },
-    { "id": "manual-full-setup-checklist", "path": "../tests/manual/full_setup_checklist.md", "kind": "checklist", "title": "Full setup checklist", "description": "Manual end-to-end checklist for a full setup from scratch: ESP flash, Pi install, UI, control modes, AI mode, OTA, latency." }
+    { "id": "manual-full-setup-checklist", "path": "../tests/manual/full_setup_checklist.md", "kind": "topic", "title": "Full setup checklist", "description": "Manual end-to-end checklist for a full setup from scratch: ESP flash, Pi install, UI, control modes, AI mode, OTA, latency." }
   ],
   "graph": {
     "home": ["docs-index", "hardware", "build", "wifi-config", "ota", "serial-protocol", "testing", "ai-control", "sub-raspberry_pi", "sub-ai-control", "sub-brain-tests", "sub-manual-tests", "sub-vlm-benchmark"],
