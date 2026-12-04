@@ -381,8 +381,15 @@ class ReflexLoop:
         # T6 (#82): the last decision, for Brain.state() observability.
         # Written under _lock each tick; read as a copy (never mutated).
         self._last_result: Optional[ReflexResult] = None
+        self.last_tick_at: Optional[float] = None  # epoch seconds, set after each tick
 
     # -- lifecycle ------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        """True while the loop thread is alive (issue #210 health)."""
+        t = self._thread
+        return t is not None and t.is_alive()
+
     def start(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -498,6 +505,7 @@ class ReflexLoop:
                 if not self._cached_drive_human():
                     self._send_idle()
             self.ticks += 1
+            self.last_tick_at = time.time()
             elapsed = time.monotonic() - t0
             self._stop.wait(max(0.001, period - elapsed))
 

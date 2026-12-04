@@ -328,6 +328,81 @@
     return "camera: nobody is aiming. Take over to aim.";
   }
 
+  // ---- brain status (issue #210) -------------------------------------------
+  // last.brain.state is the brain's live snapshot (its file, see brain/live_state.py).
+  // Every value is set with textContent: the VLM's reason is untrusted text.
+
+  var STALE_TEXT = {
+    "missing": "brain not running (no state file)",
+    "old": "brain not running (state file is old)",
+    "malformed": "brain not running (state file unreadable)",
+    "unsupported": "brain not running (state file unreadable)",
+    "unreadable": "brain not running (state file unreadable)",
+    "not configured": "not configured",
+    "brain package not installed": "unavailable (brain package not installed)"
+  };
+
+  function fmtSeconds(v) { return typeof v === "number" ? v.toFixed(1) + " s" : "–"; }
+
+  function describeAction(a) {
+    if (!a) return "none";
+    var parts = [String(a.cmd || "?")];
+    if (a.cmd === "drive") parts.push("speed " + a.speed, "steer " + a.steer);
+    if (typeof a.pan === "number") parts.push("pan " + a.pan);
+    if (typeof a.tilt === "number") parts.push("tilt " + a.tilt);
+    return parts.join(" · ");
+  }
+
+  function renderBrain() {
+    var brain = last && last.brain ? last.brain : null;
+    var st = brain && !brain.stale && brain.state ? brain.state : null;
+    if (!brain) {
+      text("st-brain", "–");
+    } else if (!st) {
+      text("st-brain", STALE_TEXT[brain.reason] || "brain not running");
+    } else {
+      var h = st.health || {};
+      text("st-brain", "running (updated " + fmtSeconds(brain.age_s) + " ago) · reflex " +
+        (h.reflex_running ? "up" : "down") + ", deliberation " + (h.deliberation_running ? "up" : "down"));
+    }
+
+    var pending = st && st.pending_action;
+    text("st-pending", pending
+      ? describeAction(pending.action) + (pending.action && pending.action.reason ? " — " + pending.action.reason : "") +
+        " (set " + fmtSeconds(pending.age_s) + " ago)"
+      : (st ? "none" : "–"));
+
+    var vlm = st && st.last_vlm;
+    if (!st) {
+      text("st-vlm", "–");
+    } else if (!vlm) {
+      text("st-vlm", "none yet");
+    } else {
+      var when = typeof vlm.at === "number" ? new Date(vlm.at * 1000).toLocaleTimeString() : "–";
+      var what = vlm.ok ? describeAction(vlm.action) + (vlm.reason ? " — " + vlm.reason : "")
+                        : "failed: " + (vlm.error || "unknown error");
+      text("st-vlm", when + " · " + what + " · latency " + fmtSeconds(vlm.latency_s));
+    }
+
+    var refl = st && st.last_reflex;
+    text("st-reflex", !st ? "–" : !refl ? "none yet" :
+      describeAction(refl) + (refl.preempted ? " (pre-empted the pending action)" : "") +
+      (refl.reason ? " — " + refl.reason : ""));
+
+    var m = st && st.modes;
+    text("st-brain-modes", !st || !m ? "–" :
+      (m.readable ? "drive " + m.drive + " · camera " + m.camera + " · maintenance " + (m.maintenance ? "on" : "off") : "drive unknown") +
+      (m.paused ? " · paused" + (m.paused_reason ? " (" + m.paused_reason + ")" : "") : ""));
+
+    var rec = st && st.human_recording;
+    text("st-recording", !st || !rec ? "–" : !rec.enabled ? "off" :
+      (rec.full ? "stopped: size limit reached" :
+       rec.low_space ? "paused: low disk space" :
+       rec.backoff ? "paused: write errors, retrying" :
+       rec.recording ? "recording" : "idle") +
+      " · " + (rec.samples || 0) + " sample(s)");
+  }
+
   function render() {
     var b = bridge();
     var ctl = control();
@@ -383,6 +458,7 @@
     text("st-role", !last ? "–" : isDriver() ? "driver (this browser)" : last.driver === "other" ? "watching" : "nobody is driving");
     text("st-cam-role", !last ? "–" : isCamOp() ? "operator (this browser)" : last.camera_operator === "other" ? "watching" : "nobody is aiming");
     text("st-task", last && last.brain && last.brain.task ? last.brain.task : "none");
+    renderBrain();
     text("drive-readout", "speed " + cur.speed + " · steer " + cur.steer);
     if (!held && !driveEnabled()) setKnob(0, 0);
   }

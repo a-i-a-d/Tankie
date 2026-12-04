@@ -11,12 +11,14 @@ Commands:
     python3 brain_cli.py task clear                    # clear the task
     python3 brain_cli.py state [--pretty]              # print current state
 
-``state`` reads the tank state file (via :func:`read_tank_state`, Q6), the
-task file, and the config, and prints a ``Brain.state()``-shaped JSON
-snapshot (default) or a human table (``--pretty``). The live reflex /
-deliberation counters are in-memory in the running brain process, so the
-CLI reports them as ``null`` (they are only populated by ``Brain.state()``
-in-process / via the MCP ``state()`` tool, T8).
+``state`` prints a ``Brain.state()``-shaped JSON snapshot (default) or a
+human table (``--pretty``). When the running brain's live state file
+(``brain_state_file``, issue #210) is fresh (younger than about 2 s), that
+snapshot is printed, with ``source: "live"``. Otherwise the CLI reads the
+tank state file (via :func:`read_tank_state`, Q6) and the task file, and
+prints them with ``source: "files"`` (and ``live_reason``, why the live file
+was not used). In that fallback the live reflex / deliberation counters are
+``null``: they exist only in the running brain process.
 
 The control modes (issue #195) come from the bridge's state file
 (``control`` / ``maintenance``). The file may be older than the bridge's live
@@ -38,8 +40,9 @@ from .brain import read_task_file, write_task_file
 from .config import BrainConfig, load_config
 from .control_modes import parse_control_state
 from .deliberate import read_tank_state
+from .live_state import read_live_state
 
-__all__ = ["build_state", "cmd_task", "cmd_state", "main"]
+__all__ = ["build_state", "build_state_with_source", "cmd_task", "cmd_state", "main"]
 
 
 def _config() -> BrainConfig:
@@ -94,6 +97,7 @@ def build_state(config: BrainConfig) -> dict:
         task = None
 
     return {
+        "source": "files",
         "tank": tank,
         "task": task,
         "last_reflex": None,
@@ -120,6 +124,24 @@ def build_state(config: BrainConfig) -> dict:
     }
 
 
+def build_state_with_source(config: BrainConfig) -> dict:
+    """The live snapshot when the brain's live file is fresh, else :func:`build_state`.
+
+    ``source`` is ``"live"`` (with ``age_s``) or ``"files"`` (with
+    ``live_reason``: missing, old, malformed...). Never raises.
+    """
+    live = read_live_state(config.brain_state_file) if config.brain_state_file \
+        else {"stale": True, "reason": "no brain_state_file", "age_s": None, "state": None}
+    if not live["stale"] and isinstance(live.get("state"), dict):
+        state = dict(live["state"])
+        state["source"] = "live"
+        state["age_s"] = live["age_s"]
+        return state
+    state = build_state(config)
+    state["live_reason"] = live["reason"]
+    return state
+
+
 def cmd_task(task: Optional[str], config: BrainConfig) -> int:
     """Set (or clear, when ``task`` is None) the task file (Q5/A5)."""
     ok = write_task_file(config.task_file, task)
@@ -135,6 +157,12 @@ def cmd_task(task: Optional[str], config: BrainConfig) -> int:
 
 def _render_pretty(state: dict) -> str:
     lines: List[str] = []
+    if state.get("source") == "live":
+        lines.append(f"Source: live (written {state.get('age_s')} s ago)")
+    else:
+        why = state.get("live_reason") or "not available"
+        lines.append(f"Source: files (live state {why})")
+    lines.append("")
     tank = state.get("tank") or {}
     lines.append("Tank state")
     for key in ("battery_v", "speed", "steer", "pan", "tilt", "net_mode", "net_ip"):
@@ -148,6 +176,15 @@ def _render_pretty(state: dict) -> str:
         lines.append("  (no tank state available)")
     lines.append("")
     lines.append(f"Task: {state.get('task') or '(none)'}")
+    pending = state.get("pending_action")
+    if pending:
+        action = pending.get("action") or {}
+        lines.append(f"Pending action: {action.get('cmd')} speed={action.get('speed')} "
+                     f"steer={action.get('steer')} (age {pending.get('age_s')} s)")
+    vlm = state.get("last_vlm")
+    if vlm:
+        lines.append(f"Last VLM decision: ok={vlm.get('ok')} latency={vlm.get('latency_s')} s "
+                     f"reason={vlm.get('reason') or vlm.get('error') or ''}")
     modes = state.get("modes") or {}
     lines.append("")
     lines.append("Modes")
@@ -178,7 +215,7 @@ def _render_pretty(state: dict) -> str:
 
 def cmd_state(config: BrainConfig, *, pretty: bool = False) -> int:
     """Print the current state (JSON by default, ``--pretty`` for a table)."""
-    state = build_state(config)
+    state = build_state_with_source(config)
     if pretty:
         print(_render_pretty(state))
     else:

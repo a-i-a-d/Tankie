@@ -114,6 +114,11 @@ button { min-height: 44px; padding: 0 14px; border: 1px solid var(--border); bor
 .status-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0; font-size: 0.95rem; }
 .status-list dt { color: var(--muted); }
 .status-list dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  /* Phones: one column, the label above its value (the value can be long). */
+  .status-list { grid-template-columns: 1fr; gap: 0; }
+  .status-list dt { margin-top: 8px; font-weight: 600; }
+}
 .task-form { display: flex; flex-wrap: wrap; gap: 8px; }
 .task-form input { flex: 1 1 220px; min-height: 44px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
 .message { min-height: 1.4em; margin: 12px 0 0; font-weight: 600; }
@@ -138,5 +143,6 @@ button { min-height: 44px; padding: 0 14px; border: 1px solid var(--border); bor
 .config-form .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
 .config-form .actions button { min-width: 140px; background: var(--accent); border-color: var(--accent); color: #fff; }
 .note { margin: 8px 0 0; color: var(--muted); font-size: 0.9rem; }
+.config-form .hint { display: block; margin-top: 4px; color: var(--muted); font-size: 0.85rem; }
 .result { font-weight: 600; overflow-wrap: anywhere; }
 .result.bad { color: #b3261e; }

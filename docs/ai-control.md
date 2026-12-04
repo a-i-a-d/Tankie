@@ -158,12 +158,41 @@ A sample's `speed`/`steer` can therefore be up to about 1 s behind the frame.
   tick, 0.5 s at 2 Hz, plus the mode poll interval).
 - **Status:** `Brain.state()` (the MCP `state()` tool) reports `human_recording`
   (enabled, recording, paused for low space, back-off, samples, skipped
-  counts, write errors, bytes used against the limit). `brain_cli state` does not show it yet.
+  counts, write errors, bytes used against the limit). The live state file
+  (below) carries the same counters, and the Pi UI status panel shows them.
 
 **Not yet:** the bridge's `last_command` does not carry its source (`src`), so
 the recording uses the ESP's `last_state` values. Adding `src` to
 `last_command` would let the recording tell human from AI commands directly; it
 is a follow-up that touches the bridge.
+
+## Live state file (issue #210)
+
+While it runs, the brain writes `Brain.state()` to a small JSON file, by default
+`/run/tankie/brain_state.json` (`brain_state_file` in `brain.yaml`, env
+`TANKIE_BRAIN_STATE_FILE`). The path is on tmpfs, so the writes cost no SD-card
+wear. The Pi UI control tab and `brain_cli state` read it.
+
+- **Writes:** at most every 500 ms, and soon after a change (a mode switch, or a
+  new VLM decision). A heartbeat write happens at least every second, so the
+  file stays fresh while nothing changes. Each write is atomic: a temp file in
+  the same directory, then `os.replace`, mode 0644. A writer thread does the
+  file I/O, outside every lock, so a disk write never delays a loop. The writer
+  reads the cached control modes, so it adds no bridge traffic.
+- **Contents:** the `Brain.state()` snapshot (`tank`, `task`, `pending_action`
+  with its age, `last_vlm` (time, action, reason, latency, error),
+  `last_reflex`, `modes`, `health`, `liveness`, `config`, `human_recording`),
+  plus `version` (the schema, now 1) and `written_at` (epoch seconds).
+- **Secrets:** keys whose names look like credentials (`api_key`, `token`,
+  `password`...) are removed before the write, at any depth. The API key is
+  never written.
+- **Failures:** a failed write is logged at most once every 30 s and the writer
+  carries on. The brain never stops because the file cannot be written.
+- **Staleness:** a reader treats the file as stale when it is missing, older
+  than about 2 s, malformed, or another schema version. The UI then shows
+  "brain not running". `brain_cli state` falls back to the files it can read
+  and labels the output `source: "files"` (with `live_reason`). A fresh file
+  gives `source: "live"`.
 
 ## Configuration (issue #16)
 

@@ -23,6 +23,9 @@ bridge_timeout_s: 1.0
 on_driver_disconnect: stay_human
 # The brain's task file (same as brain.yaml task_file): the task box writes it.
 task_file: /var/lib/tankie/task.json
+# The brain's live state (same as brain.yaml brain_state_file, #210): the status
+# panel shows the brain's view, or "brain not running" when it is older than ~2 s.
+brain_state_file: /run/tankie/brain_state.json
 
 auth:
   username: Tankie

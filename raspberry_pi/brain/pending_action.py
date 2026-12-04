@@ -28,6 +28,7 @@ All methods are thread-safe (a single lock) and never raise.
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Optional
 
 __all__ = ["PendingAction"]
@@ -46,11 +47,13 @@ class PendingAction:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._value: Optional[dict] = None
+        self._set_at: Optional[float] = None  # epoch seconds of the last set()
 
     def set(self, action: dict) -> None:
         """Store ``action`` (overwriting any previous value). Never raises."""
         with self._lock:
             self._value = dict(action)  # copy: decouple from the caller's dict
+            self._set_at = time.time()
 
     def get(self) -> Optional[dict]:
         """Return the current action dict, or ``None`` if the slot is empty.
@@ -67,6 +70,12 @@ class PendingAction:
         """Empty the slot. Never raises."""
         with self._lock:
             self._value = None
+            self._set_at = None
+
+    def set_time(self) -> Optional[float]:
+        """Epoch seconds when the current action was set, or ``None`` if empty."""
+        with self._lock:
+            return self._set_at if self._value is not None else None
 
     def has(self) -> bool:
         """``True`` if an action is currently stored. Never raises."""

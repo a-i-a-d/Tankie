@@ -97,6 +97,13 @@ reflex_arc_speed: 40
 bridge_socket: /run/tankie/bridge.sock
 state_file: /var/lib/tankie/state.json
 
+# --- live state snapshot (#210) ---
+# The brain writes its state (task, pending action, last VLM decision, reflex
+# result, modes, recording) here about twice a second. Keep it on tmpfs (/run).
+# The Pi UI control tab reads it; it is shown as "brain not running" when older
+# than about 2 s. Must be an absolute path. Env: TANKIE_BRAIN_STATE_FILE.
+brain_state_file: /run/tankie/brain_state.json
+
 # --- task file (T6, #82; Q5/A5) ---
 # The cross-process task channel: brain_cli.py / the MCP server write the
 # task here; Brain polls it into the in-memory TaskQueue each tick.

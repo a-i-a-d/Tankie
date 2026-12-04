@@ -553,6 +553,7 @@ def _brain(tmp_path, bridge, *, human_mode_task="cancel", localai=None):
         "task_file": str(tmp_path / "task.json"),
         "state_file": str(tmp_path / "state.json"),
         "human_mode_task": human_mode_task,
+        "brain_state_file": str(tmp_path / "brain_state.json"),
     })
     return Brain(cfg, bridge=bridge, grabber=FakeGrabber(),
                  localai=localai or FakeLocalAI(), task_queue=TaskQueue(),
@@ -687,6 +688,7 @@ def _cli_cfg(tmp_path, human_mode_task="cancel"):
         "task_file": str(tmp_path / "task.json"),
         "state_file": str(tmp_path / "state.json"),
         "human_mode_task": human_mode_task,
+        "brain_state_file": str(tmp_path / "brain_state.json"),
     })
 
 

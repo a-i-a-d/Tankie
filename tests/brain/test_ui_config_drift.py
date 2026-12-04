@@ -21,7 +21,11 @@ import pytest
 import yaml
 
 from brain import config as brain_config
-from ui.config import DEFAULT_ON_DRIVER_DISCONNECT, ON_DRIVER_DISCONNECT_CHOICES
+from ui.config import (
+    DEFAULT_BRAIN_STATE_FILE,
+    DEFAULT_ON_DRIVER_DISCONNECT,
+    ON_DRIVER_DISCONNECT_CHOICES,
+)
 from ui.settings import BRAIN_FIELDS, BRIDGE_FIELDS, UI_FIELDS, validate_values
 
 REPO = Path(__file__).resolve().parents[2]
@@ -87,6 +91,36 @@ def test_brain_human_mode_task_choices_match():
     assert BRAIN_FIELDS["human_mode_task"].choices == brain_config.HUMAN_MODE_TASK_CHOICES
 
 
+def test_brain_recording_keys_are_in_the_brain_form():
+    for name in ("record_human_drive", "record_human_hz", "record_human_max_mb",
+                 "record_human_min_free_mb"):
+        assert name in BRAIN_FIELDS, name
+
+
+def test_recording_ui_bounds_are_accepted_by_the_brain():
+    """Every bound the UI allows must pass the brain's own checks (and the defaults too)."""
+    for name, spec in BRAIN_FIELDS.items():
+        if not name.startswith("record_human_") or name == "record_human_drive":
+            continue
+        for bound in (spec.lo, spec.hi):
+            values = {"record_human_hz": 2.0, "record_human_max_mb": 500,
+                      "record_human_min_free_mb": 200}
+            values[name] = bound
+            brain_config._coerce_record_human(values)
+            assert values[name] == bound, f"brain rejects the UI bound {name}={bound!r}"
+
+
+def test_recording_ui_bounds_are_inside_the_brain_limits():
+    hz = BRAIN_FIELDS["record_human_hz"]
+    assert 0 < hz.lo and hz.hi <= brain_config.RECORD_HUMAN_HZ_MAX
+    assert BRAIN_FIELDS["record_human_max_mb"].lo >= 1
+    assert BRAIN_FIELDS["record_human_min_free_mb"].lo >= 0
+
+
+def test_brain_state_file_default_matches_the_ui_reader():
+    assert DEFAULT_BRAIN_STATE_FILE == brain_config.BrainConfig().brain_state_file
+
+
 # --- bridge ------------------------------------------------------------------
 
 def test_bridge_keys_exist_in_bridge_defaults_with_the_same_default():
@@ -129,6 +163,7 @@ def test_brain_template_has_the_defaults_and_passes_validation():
     assert validate_values("brain", values) == values
     for name, spec in BRAIN_FIELDS.items():
         assert values[name] == spec.default, name
+    assert values["record_human_drive"] is False     # #196: off by default
 
 
 def test_bridge_template_has_the_defaults_and_passes_validation():

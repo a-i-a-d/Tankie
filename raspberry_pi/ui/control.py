@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from .bridge_client import BridgeUnavailable
+from .brain_state import BrainStateReader, unconfigured
 
 try:  # the brain package is installed next to the UI, but may be absent
     from brain.task_file import read_task_file, write_task_file
@@ -112,9 +113,12 @@ class ControlHub:
         on_driver_disconnect: str,
         timing: ControlTiming = ControlTiming(),
         clock: Callable[[], float] = time.monotonic,
+        brain_state_file: Optional[str] = None,
     ) -> None:
         self._send = send
         self._task_file = task_file
+        # #210: the brain's live state (cached 0.5 s). None = not configured.
+        self._brain = BrainStateReader(brain_state_file) if brain_state_file else None
         self._on_disconnect = on_driver_disconnect
         self._t = timing
         self._clock = clock
@@ -529,9 +533,16 @@ class ControlHub:
     # -- snapshot -------------------------------------------------------------
 
     async def snapshot(self, client: Client) -> Dict[str, Any]:
-        """The state push for ``client``: bridge state, brain task, both roles."""
+        """The state push for ``client``: bridge state, brain state, both roles.
+
+        ``brain`` holds the task (from the task file) and the brain's live state
+        (#210): ``stale`` is true when the brain is not running (its file is
+        missing, old or malformed), and then ``state`` is None.
+        """
         state, err = await self._poll_bridge()
         task = await asyncio.to_thread(_read_task, self._task_file)
+        live = await asyncio.to_thread(self._brain.read) if self._brain is not None \
+            else unconfigured()
         driver = _holder(self._driver, client)
         camera = _holder(self._camera_operator, client)
         return {
@@ -544,7 +555,7 @@ class ControlHub:
             "camera_operator": camera,
             "bridge": state,
             "bridge_error": err,
-            "brain": {"task": task},
+            "brain": {"task": task, **live},
         }
 
     def _bridge_reply(self, what: str, reply: Dict[str, Any], cmd_name: Optional[str] = None) -> Dict[str, Any]:
