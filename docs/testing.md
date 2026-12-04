@@ -70,6 +70,10 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   line; `_on_state` tracks the ESP's `stream_url` presence; and the 30 s
   re-arm tick force-pushes `set_stream` exactly once when the Pi has a LAN IP
   but the ESP reports no stream, and stops once the ESP confirms it.
+- `tests/bridge_watchdog_harness.py` — the Pi bridge daemon's systemd notify
+  (issue #194): `READY=1` / `STOPPING=1`, `WATCHDOG=1` pings from the writer loop
+  only while healthy, no-op without `NOTIFY_SOCKET`, the `@` abstract socket form,
+  and no exception when the socket is gone. Uses a fake `NOTIFY_SOCKET`.
 - `tests/bridge_wifi_harness.py` — the Pi bridge daemon's `set_wifi` /
   `get_wifi` / `reboot` dispatch (issue #56) with stubbed serial/yaml: each
   command hands the exact NDJSON line to the serial port, `set_wifi` without
@@ -89,6 +93,7 @@ python3 tests/ai_control_json_harness.py        # LocalAI client JSON protocol
 python3 tests/bridge_auto_profile_harness.py    # bridge auto-profile + new commands
 python3 tests/bridge_stream_rearm_harness.py    # bridge stream re-arm (issue #57)
 python3 tests/bridge_wifi_harness.py            # bridge set_wifi/get_wifi/reboot (issue #56)
+python3 tests/bridge_watchdog_harness.py        # bridge systemd notify / watchdog (issue #194)
 bash tests/wlan0_watchdog_harness.sh            # Pi WiFi watchdog recovery ladder (issue #68)
 ```
 

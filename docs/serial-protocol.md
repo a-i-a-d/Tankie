@@ -253,9 +253,14 @@ stops 500–750 ms after the last refresh.
   stream_path). Installed by `setup.sh` to `/etc/tankie/serial_bridge.yaml`;
   `--config` wins, then the installed system config, then the checkout-relative
   `conf/` (dev execution).
-- `tankie-serial.service` — systemd unit (`Restart=always`, dialout group),
-  installed by `setup.sh` to `/etc/systemd/system`. References only installed
-  system paths.
+- `tankie-serial.service` — systemd unit (`Type=notify`, `WatchdogSec=5`,
+  `Restart=always`, dialout group), installed by `setup.sh` to `/etc/systemd/system`.
+  References only installed system paths. The bridge sends `READY=1` after the serial
+  port and socket are up, `WATCHDOG=1` from its writer loop while healthy (reader and
+  socket threads alive, writer loop not stuck; at most every 2.5 s), and `STOPPING=1`
+  on shutdown. A stopped ping makes systemd restart the bridge. While it restarts the
+  ESP's 1 s serial watchdog stops the motors. See
+  [`raspberry_pi/README.md`](../raspberry_pi/README.md#serial-bridge-service-issue-194).
 - `setup-serial.sh` — idempotent installer (deps, udev rule, systemd). Invoked
   by `setup.sh`; also runnable standalone for just the serial bridge.
 - `tankie-ui.service` — the Pi UI (`raspberry_pi/ui/`, port 8090, HTTP Basic

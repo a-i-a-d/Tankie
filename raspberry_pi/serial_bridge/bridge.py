@@ -70,6 +70,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import socket
 import struct
 import sys
@@ -244,6 +245,66 @@ def detect_lan_ip():
 
 
 # ---------------------------------------------------------------------------
+# systemd notify + watchdog (issue #194)
+# ---------------------------------------------------------------------------
+# The unit is Type=notify with WatchdogSec=5. systemd restarts the bridge when
+# it stops pinging, so a hung writer loop or a dead reader/socket thread is
+# recovered without a human. While the bridge restarts, the ESP's 1 s serial
+# watchdog stops the motors (no keep-alive arrives), so a restart is a stop.
+#
+# Dependency-free sd_notify: one datagram to $NOTIFY_SOCKET (AF_UNIX, SOCK_DGRAM).
+# Leading "@" means the Linux abstract namespace.
+DEFAULT_WATCHDOG_INTERVAL_S = 2.5  # half of the unit's WatchdogSec=5
+
+
+def sd_notify(state):
+    """Send one sd_notify state string (e.g. "READY=1"). Never raises.
+
+    Returns True if the datagram was sent. A no-op (returns False) when
+    NOTIFY_SOCKET is unset, i.e. when not started by systemd.
+    """
+    try:
+        addr = os.environ.get("NOTIFY_SOCKET")
+        if not addr:
+            return False
+        if addr[0] == "@":
+            addr = "\0" + addr[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            # Non-blocking: a full receiver queue drops this ping instead of
+            # stalling the writer loop. The next ping comes within the interval.
+            s.setblocking(False)
+            s.sendto(state.encode(), addr)
+        return True
+    except Exception as e:  # OSError, ValueError, ... — notify must never crash the bridge
+        log.debug("sd_notify(%r) not delivered: %s", state, e)
+        return False
+
+
+def watchdog_interval_s():
+    """Seconds between WATCHDOG=1 pings, or None when pings are not wanted.
+
+    Reads WATCHDOG_USEC (set by systemd from WatchdogSec) and pings at half
+    that period, so at most two pings per WatchdogSec. A missing or invalid
+    value gives DEFAULT_WATCHDOG_INTERVAL_S. A WATCHDOG_PID that names another
+    process means this process must not ping (systemd's rule).
+    """
+    wd_pid = os.environ.get("WATCHDOG_PID")
+    if wd_pid:
+        try:
+            if int(wd_pid) != os.getpid():
+                return None
+        except ValueError:
+            return None
+    try:
+        usec = int(os.environ.get("WATCHDOG_USEC", "0"))
+    except ValueError:
+        usec = 0
+    if usec <= 0:
+        return DEFAULT_WATCHDOG_INTERVAL_S
+    return usec / 2e6
+
+
+# ---------------------------------------------------------------------------
 # State store
 # ---------------------------------------------------------------------------
 class StateStore:
@@ -294,12 +355,25 @@ class Bridge:
       _reader_thread  — reads NDJSON lines from the ESP8266
       _writer_thread  — re-sends the active drive command (keep-alive)
       _socket_thread  — accepts CLI commands over the Unix socket
+      _stream_thread  — pushes the stream endpoint to the ESP
+
+    systemd watchdog (issue #194): _writer_loop sends WATCHDOG=1 at most
+    twice per WatchdogSec, and only while the bridge is healthy (see
+    _watchdog_ping). A hung writer loop or a dead reader/socket thread
+    stops the pings, and systemd restarts the bridge.
     """
 
     def __init__(self, cfg):
         self.cfg = cfg
         self.state = StateStore(cfg["state_file"])
         self._stop = threading.Event()
+        # Issue #194: watchdog pings. None = no pings (not under systemd's
+        # watchdog). The threads are set in start(); _watchdog_healthy()
+        # checks them only once they exist.
+        self._wd_interval = watchdog_interval_s()
+        self._last_wd_ping = None
+        self._reader_thread = None
+        self._socket_thread = None
         self._active_drive = None      # {"speed": int, "steer": int} or None
         self._active_drive_lock = threading.Lock()
         self._last_send_ms = 0
@@ -359,6 +433,10 @@ class Bridge:
         self._writer_thread = threading.Thread(target=self._writer_loop, daemon=True)
         self._socket_thread = threading.Thread(target=self._socket_loop, daemon=True)
         self._stream_thread = threading.Thread(target=self._stream_loop, daemon=True)
+        # Issue #194: serial is open and the socket is listening (bound in
+        # _create_socket). READY=1 goes out before the worker threads start,
+        # so the writer loop's first WATCHDOG=1 can never precede it.
+        sd_notify("READY=1")
         self._reader_thread.start()
         self._writer_thread.start()
         self._socket_thread.start()
@@ -367,6 +445,7 @@ class Bridge:
 
     def stop(self):
         log.info("stopping bridge")
+        sd_notify("STOPPING=1")
         self._stop.set()
         if self._serial:
             try:
@@ -680,7 +759,42 @@ class Bridge:
                             log.error("keep-alive send failed: %s", e)
                             self.state.update(link_up=False)
 
+            self._watchdog_ping()
             time.sleep(keepalive_s)
+
+    def _watchdog_healthy(self):
+        """True when the safety threads are alive (issue #194).
+
+        Reads only thread-liveness flags and the stop event: no bridge lock,
+        so the ping can never wait on a lock or an ack. A thread that is
+        None has not been started yet and is not checked.
+        """
+        if self._stop.is_set():
+            return False
+        for t in (self._reader_thread, self._socket_thread):
+            if t is not None and not t.is_alive():
+                return False
+        return True
+
+    def _watchdog_ping(self):
+        """Send WATCHDOG=1 from the writer loop, only while healthy (issue #194).
+
+        Called once per writer tick, after the command-timeout check and the
+        keep-alive, so a ping shows that this loop ran its safety work. If the
+        loop is stuck (for example in a serial write) or a monitored thread has
+        died, no ping is sent and systemd restarts the bridge. Pings are
+        rate-limited to the interval from WATCHDOG_USEC (half of WatchdogSec).
+        A failed send is retried on the next tick and does not raise.
+        """
+        if self._wd_interval is None:
+            return
+        now = time.monotonic()
+        if self._last_wd_ping is not None and now - self._last_wd_ping < self._wd_interval:
+            return
+        if not self._watchdog_healthy():
+            return
+        if sd_notify("WATCHDOG=1"):
+            self._last_wd_ping = now
 
     # -- stream thread (issue #51) -------------------------------------------
 
@@ -1265,10 +1379,20 @@ def main():
         os.dup2(devnull, 2)
 
     bridge = Bridge(cfg)
-    bridge.start()
+
+    # Issue #194: systemd stops the unit with SIGTERM. Turn the first one into
+    # a normal exit so stop() runs (STOPPING=1, stop line to the ESP, socket
+    # unlink). The handler is set before start(), so a SIGTERM during start-up
+    # also takes this path. The default handler is restored, so a second
+    # SIGTERM during stop() cannot abort the cleanup.
+    def _on_sigterm(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _on_sigterm)
 
     # Run until interrupted
     try:
+        bridge.start()
         while True:
             time.sleep(1)
     except KeyboardInterrupt:

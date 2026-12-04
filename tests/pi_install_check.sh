@@ -15,6 +15,8 @@
 #
 # Pi UI (issue #197): unit directives, installer exec bit (disk and git
 #      index), package entry point, config-only-if-absent, pip only in the venv.
+#   8. serial bridge systemd watchdog (issue #194): Type=notify, WatchdogSec,
+#      Restart=always, NotifyAccess=main, no --daemon in ExecStart.
 #
 # Fails (exit 1) on any violation.
 set -euo pipefail
@@ -43,6 +45,7 @@ ok "no /opt/mediamtx references in the repo"
 
 # --- 2. serial-bridge service template only uses system paths -----------------
 UNIT=raspberry_pi/serial_bridge/tankie-serial.service
+BRIDGE_PY=raspberry_pi/serial_bridge/bridge.py
 grep -q 'ExecStart=/usr/bin/python3 /usr/local/lib/tankie/bridge.py' "${UNIT}" \
   || fail "tankie-serial.service ExecStart must reference /usr/local/lib/tankie/bridge.py"
 grep -q 'ExecStart=.*--config /etc/tankie/serial_bridge.yaml' "${UNIT}" \
@@ -284,4 +287,29 @@ if [ -n "${pip_calls}" ]; then
 fi
 ok "setup-ui.sh uses pip only inside the venv"
 
-echo "[pi_install_check] all checks passed (issues #53, #191, #197)"
+# --- 8. serial bridge systemd watchdog (issue #194) ---------------------------
+# bridge.py sends READY=1 / WATCHDOG=1 / STOPPING=1 over NOTIFY_SOCKET, so the
+# unit must be Type=notify, with a watchdog that systemd enforces and restarts.
+grep -qx 'Type=notify' "${UNIT}" \
+  || fail "tankie-serial.service must be Type=notify (bridge.py sends READY=1)"
+grep -qx 'NotifyAccess=main' "${UNIT}" \
+  || fail "tankie-serial.service must set NotifyAccess=main"
+grep -qE '^WatchdogSec=[1-9][0-9]*$' "${UNIT}" \
+  || fail "tankie-serial.service must set WatchdogSec=<seconds> (bridge pings at half of it)"
+grep -qx 'Restart=always' "${UNIT}" \
+  || fail "tankie-serial.service must keep Restart=always (a watchdog restart must happen)"
+if grep -qE '^ExecStart=.*--daemon' "${UNIT}"; then
+  fail "tankie-serial.service ExecStart must not use --daemon (a forking bridge breaks Type=notify)"
+fi
+ok "tankie-serial.service is Type=notify with WatchdogSec, NotifyAccess=main, Restart=always"
+
+grep -q 'def sd_notify' "${BRIDGE_PY}" \
+  || fail "bridge.py must define sd_notify (issue #194)"
+grep -q 'sd_notify("READY=1")' "${BRIDGE_PY}" \
+  || fail "bridge.py must send READY=1 from start()"
+grep -q 'sd_notify("STOPPING=1")' "${BRIDGE_PY}" \
+  || fail "bridge.py must send STOPPING=1 from stop()"
+ok "bridge.py sends READY=1 and STOPPING=1 through sd_notify"
+
+echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197)"
+

@@ -20,7 +20,16 @@ After=systemd-udev-settled.service
 Wants=systemd-udev-settled.service
 
 [Service]
-Type=simple
+# Issue #194: Type=notify. The bridge sends READY=1 once the serial port is
+# open and the socket is listening, STOPPING=1 on shutdown, and WATCHDOG=1
+# from its writer loop while healthy. Do not add --daemon to ExecStart: a
+# forking bridge would break NotifyAccess=main and the READY handshake.
+Type=notify
+NotifyAccess=main
+# systemd restarts the bridge if it sends no ping for 5 s (a hung writer loop
+# or a dead reader/socket thread). The bridge pings every 2.5 s (half of
+# WatchdogSec), so a ping may be late by up to 2.5 s before a restart.
+WatchdogSec=5
 # Run as the pi user (dialout group gives access to /dev/ttyS0).
 User=pi
 Group=pi
@@ -28,10 +37,14 @@ SupplementaryGroups=dialout
 # /var/lib/tankie is where the state file lives.
 WorkingDirectory=/var/lib/tankie
 ExecStart=/usr/bin/python3 /usr/local/lib/tankie/bridge.py --config /etc/tankie/serial_bridge.yaml
+# Restart=always covers crashes, watchdog timeouts and clean exits alike.
 Restart=always
 RestartSec=2
-# Safety: if the daemon dies, the ESP8266 watchdog stops the motors within
-# SERIAL_WATCHDOG_MS (1000 ms) — no keep-alive means the tank stops.
+# Safety: while the bridge is down (crash, watchdog restart, or a stop), no
+# keep-alive reaches the ESP, and its SERIAL_WATCHDOG_MS (1000 ms) watchdog
+# stops the motors. A restart therefore means a stop of up to ~1 s plus the
+# restart time (RestartSec=2 + start-up). The bridge does not need manual
+# cleanup after a restart: it unlinks a stale socket file before it binds.
 TimeoutStopSec=5
 KillMode=mixed
 
