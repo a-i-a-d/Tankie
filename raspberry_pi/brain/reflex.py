@@ -24,14 +24,13 @@ Safety invariants enforced here:
   * **A2 (#80)** — detection-only obstacle avoidance is implemented but
     **disabled by default** (``reflex_obstacle_enabled: false``) until depth
     (T15) lands; the switch is config-driven for testing.
-  * **A4 (#80)** — idle keep-alive ``drive 0 0`` every tick is the default
-    (a stale drive command can't persist); set ``reflex_idle_keepalive:
-    false`` to go quiet when there is nothing to do, so a human can take
-    over the tank over the bridge while the ESP stays reachable. With it
-    off, only the *repeated idle* stop is suppressed: the first idle tick
-    after anything else sends one ``drive 0 0`` (retried on later idle ticks
-    until the bridge confirms it), then the loop is silent until the next
-    non-stop command. Obstacle and pending stops are always sent.
+  * **A4 (#80)** — idle keep-alive: with nothing to do, every tick sends
+    ``drive 0 0`` (a stale drive command can't persist).
+  * **Control modes (#195)** — while the bridge's drive mode is not ``ai``
+    (``human``, or unknown because the bridge can't be read), the loop sends
+    nothing: no drive, no idle stop, no pan/tilt. It also clears the pending
+    action. While the camera mode is not ``ai``, pan/tilt are dropped and
+    the drive still runs.
 
 Steer sign convention (tankie/wheels.h, issue #85):
   ``steer > 0 = turn RIGHT``, ``steer < 0 = turn LEFT``. Therefore an
@@ -50,6 +49,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from .control_modes import parse_control_state
 from .schemas import ReflexResult
 
 __all__ = ["ReflexController", "ReflexLoop", "frame_to_b64"]
@@ -339,13 +339,14 @@ class ReflexLoop:
       the detector is skipped entirely and the pending action passes through.
     * ``bridge.send()`` not ok => keep sending ``drive 0 0`` (the stop is
       retried until the bridge is back; never raises).
-    * ``idle_keepalive=False`` (A4): an idle tick (no pending action, reason
-      ``idle``) sends ``drive 0 0`` only if the last command sent was not a
-      confirmed stop (bridge reply ``ok: true``). An unconfirmed idle stop is
-      retried on the next idle tick. Every other stop (obstacle, pending,
-      invariant 4) is always sent; any non-stop command clears the state.
+    * ``modes`` (#195, a :class:`~brain.control_modes.ControlModeMonitor`):
+      while the drive mode is not ``ai`` the tick sends nothing and clears
+      the pending slot. A ``code: mode`` reply from the bridge is quiet: it
+      marks the brain paused until the next state read. Without ``modes``
+      (``None``, unit-test use only) there is no mode gate.
     * ``start()`` / ``stop()`` are idempotent; ``stop()`` sends one final
-      ``drive 0 0`` before the thread exits.
+      ``drive 0 0`` before the thread exits, unless the cached drive mode is
+      ``human`` (the bridge already stopped the tank on that switch).
     """
 
     def __init__(
@@ -359,7 +360,7 @@ class ReflexLoop:
         *,
         hz: int = 10,
         min_confidence: float = 0.5,
-        idle_keepalive: bool = True,
+        modes: Any = None,
     ) -> None:
         self._grabber = grabber
         self._localai = localai
@@ -371,16 +372,12 @@ class ReflexLoop:
         self._pending_clear = pending_clear or (lambda: None)
         self._hz = max(1, int(hz))
         self._min_confidence = float(min_confidence)
-        self._idle_keepalive = bool(idle_keepalive)
+        self._modes = modes
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self.ticks = 0
         self.stops_sent = 0
-        # A4: True only while the last command sent to the bridge was a
-        # confirmed ``drive 0 0``. Written by _send() under _lock; read by
-        # _tick() (loop thread) and may be touched by stop() (caller thread).
-        self._stopped = False
         # T6 (#82): the last decision, for Brain.state() observability.
         # Written under _lock each tick; read as a copy (never mutated).
         self._last_result: Optional[ReflexResult] = None
@@ -404,7 +401,23 @@ class ReflexLoop:
         if t is not None:
             t.join(timeout=2.0)
         # One final stop so the tank is never left coasting (invariant 2).
+        # #195: not in human drive mode (the bridge stopped the tank when it
+        # switched, and the brain must send nothing then).
+        if self._cached_drive_human():
+            return
         self._send_idle()
+
+    def _cached_drive_human(self) -> bool:
+        """True when the cached bridge snapshot says drive mode is human.
+
+        Reads the cache only (no bridge I/O), so ``stop()`` never blocks on it.
+        """
+        if self._modes is None:
+            return False
+        try:
+            return bool(self._modes.peek().drive_human)
+        except Exception:
+            return False
 
     # -- internals ------------------------------------------------------
     @property
@@ -419,17 +432,15 @@ class ReflexLoop:
         """Send one command to the bridge; return True iff it was confirmed.
 
         Confirmed means the bridge replied ``{"ok": True}`` (#137: ``ok`` means
-        the ESP executed the command). Records whether the tank is now known
-        to be stopped. Exceptions propagate after the state is cleared.
+        the ESP executed the command). A ``code: mode`` reply (#195) pauses the
+        brain until the next state read. Exceptions propagate.
         """
-        ok = False
-        try:
-            res = self._bridge.send(cmd)
-            ok = isinstance(res, Mapping) and res.get("ok") is True
-        finally:
-            with self._lock:
-                self._stopped = ok and dict(cmd) == IDLE_CMD
-        return ok
+        res = self._bridge.send(cmd)
+        if isinstance(res, Mapping) and res.get("code") == "mode":
+            # #195: a mode switch raced this send. Not an error: no log, no
+            # exception; the brain pauses until the next state read.
+            self._mark_mode_rejected()
+        return isinstance(res, Mapping) and res.get("ok") is True
 
     def _send_idle(self) -> None:
         try:
@@ -437,6 +448,27 @@ class ReflexLoop:
             self.stops_sent += 1
         except Exception:
             pass  # the bridge client never raises; belt and braces.
+
+    def _mark_mode_rejected(self) -> None:
+        if self._modes is None:
+            return
+        try:
+            self._modes.mode_rejected()
+        except Exception:
+            pass
+
+    def _mode_snapshot(self) -> Any:
+        """The current control-mode snapshot, or ``None`` when no monitor is wired.
+
+        A failing monitor counts as paused (fail-safe): the returned stub has
+        ``drive_ai`` False.
+        """
+        if self._modes is None:
+            return None
+        try:
+            return self._modes.current()
+        except Exception:
+            return parse_control_state(None)
 
     def _pending(self) -> Optional[dict]:
         try:
@@ -461,13 +493,28 @@ class ReflexLoop:
             try:
                 self._tick()
             except Exception:
-                # A tick must never kill the loop: fall back to stop.
-                self._send_idle()
+                # A tick must never kill the loop: fall back to stop (#195:
+                # but not while the drive mode is human).
+                if not self._cached_drive_human():
+                    self._send_idle()
             self.ticks += 1
             elapsed = time.monotonic() - t0
             self._stop.wait(max(0.001, period - elapsed))
 
     def _tick(self) -> None:
+        # #195: the bridge's drive mode decides first. Not ai (human, or
+        # unknown because the bridge can't be read): send nothing, clear the
+        # pending action, and skip the camera and perception work.
+        snap = self._mode_snapshot()
+        if snap is not None and not snap.drive_ai:
+            self._consume_pending()
+            with self._lock:
+                self._last_result = ReflexResult(
+                    cmd="drive", speed=0, steer=0, preempted=False,
+                    reason=f"paused: {snap.paused_reason or 'drive is not ai'}",
+                )
+            return
+
         frame = self._grabber.read_latest()
         if frame is None:
             self._send_idle()  # invariant 4: no frame => stop
@@ -518,15 +565,15 @@ class ReflexLoop:
         # one-shot no-op) so it cannot block the following ticks.
         if result.cmd in ("pan", "tilt"):
             self._consume_pending()
+            if snap is not None and not snap.camera_ai:
+                # #195: the camera is human. The brain drives on, but sends
+                # no pan/tilt (the pending one is consumed above).
+                with self._lock:
+                    self._last_result = result.model_copy(
+                        update={"reason": "pan/tilt not sent: camera is human"})
+                return
         if cmd is None:
             return  # no usable angle: nothing to apply, no stop sent
-        if not self._idle_keepalive and pending is None and result.reason == "idle":
-            # A4: quiet idle (human can take over). Only the repeated idle
-            # stop is suppressed. An idle tick after a confirmed stop sends
-            # nothing; after anything else it sends one stop.
-            with self._lock:
-                if self._stopped:
-                    return
         self._send(cmd)
 
 

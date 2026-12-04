@@ -298,7 +298,6 @@ class BrainAdapter(Adapter):
             grabber=grabber, localai=localai, controller=controller, bridge=bridge,
             hz=int(cfg.reflex_hz),
             min_confidence=0.5,
-            idle_keepalive=True,
         )
         loop.start()
         time.sleep(self.duration_s)

@@ -52,9 +52,8 @@ regardless of where pytest is invoked from.
   thread) with fake grabber/LocalAI/bridge proving the invariants — no frame
   or `detect()` failure ⇒ `drive 0 0` (invariant 4), a center-lane obstacle
   pre-empts a pending drive (invariant 2), the A2 switch both ways, the A4
-  quiet-idle option (`reflex_idle_keepalive: false` = one confirmed stop on
-  going idle, then silence; obstacle and pending stops always sent; #184),
-  and `stop()` always sends one final `drive 0 0`;
+  idle keep-alive (`drive 0 0` every idle tick in ai mode; #184; the option
+  itself was removed in #195), and `stop()` always sends one final `drive 0 0`;
   `BridgeClient` against a **real Unix socket** served by a fake in-process
   bridge (happy path, timeout, missing socket, malformed response — all
   `{"ok": ...}`, never raises); `frame_to_b64()` JPEG round-trip + `None`.
@@ -62,6 +61,16 @@ regardless of where pytest is invoked from.
   `reflex_block_classes` / `reflex_lane_half_width` / `reflex_min_bottom_ratio`
   / `reflex_steer_around`) load from YAML and env (`TANKIE_REFLEX_*`) and
   coerce correctly.
+- `control_modes` (#195) — the bridge control modes as the brain uses them:
+  the `state` reply parser (ai / human / unknown / error replies), the cached
+  monitor (poll interval, ai ⇄ human ⇄ paused transitions, epoch, a failing
+  callback), and the gates in the reflex loop (drive human or unknown ⇒ no
+  sends, pending cleared; camera human ⇒ no pan/tilt; `code: mode` quiet) and
+  the deliberation loop (no VLM call; an answer from before a mode change is
+  dropped; the camera note in the prompt). Brain-level: `cancel` / `pause` on
+  the switch to human, no stale pending after returning to ai, `state()` and
+  `brain_cli state` show the modes; the `human_mode_task` key (default, env,
+  invalid value).
 - `frame_grab` (T3, #74) — the non-blocking latest-frame contract:
   `read_latest()` returns the last frame from a fake source, `None` before the
   first frame and after `stale_after_s`; a source that stops producing keeps
