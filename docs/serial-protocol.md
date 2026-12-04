@@ -28,6 +28,7 @@ The protocol version is **2** (`hello` `"proto":2`, see
 {"cmd":"set_wifi","reset":true}
 {"cmd":"get_wifi"}
 {"cmd":"reboot"}
+{"cmd":"set_ota_auth","user":"Tankie","password":"hunter22"}
 {"cmd":"hello"}
 ```
 
@@ -66,6 +67,17 @@ echoes the current `ssid` / `mode` / `ip` (no password). `reboot` restarts the
 ESP on demand (so an agent with only serial access can reboot the tank without
 power-cycling). `set_wifi`, `get_wifi` and `reboot` have been part of the
 protocol since proto 1.
+
+`set_ota_auth` (issue #201) sets the login for the OTA routes (ElegantOTA
+`/update` and `/ota/*`, both HTTP Basic). `user` is 1–32 printable ASCII
+characters with no `:`; `password` is 4–64 printable ASCII characters. It is
+stored in the EEPROM config sector (the same blob as the Wi-Fi config, so a
+Wi-Fi change keeps it, and `set_wifi reset:true` resets it to the default) and
+applied at once, **without a reboot**. The ESP answers with the usual ack (or an
+`error` with `code:"range"` and `field:"user"` or `"password"`, or
+`code:"missing"`), and it never echoes the password. The defaults are
+`Tankie` / `Tankie` until a login is set. The bridge accepts this command only
+from `ui`, or from `cli` with maintenance on, like `set_wifi`.
 
 `hello` (issue #212) makes the ESP send its `hello` line again, in the same
 format as at boot (`proto`, `fw`). It is read-only: no `ack`, no `seq` change,

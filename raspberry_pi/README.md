@@ -20,7 +20,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `flash_ota.sh` | Flash the ESP8266 **over the air** (ElegantOTA over WiFi) — firmware + (by default) the LittleFS data partition. Run with `bash flash_ota.sh`. |
 | `tests/manual/flash_ota_test.sh` | **Manual, hardware-only** OTA acceptance test from the tank Pi: joins the `tankie-esp` AP, runs `flash_ota.sh`, then restores the infrastructure WiFi. Lives in `tests/manual/` (the home for manual/hardware-only tests). Run with `bash tests/manual/flash_ota_test.sh`. |
 | `conf/` | All Pi config files in one place (issue #48). |
-| `conf/flash.conf` | Shared flash configuration (serial port/baud, OTA URL, AP name/password, filesystem toggle). Sourced by both flash scripts; env overrides win. |
+| `conf/flash.conf` | Shared flash configuration (serial port/baud, OTA URL, AP name/password, OTA login `OTA_USER`/`OTA_PASS`, filesystem toggle). Sourced by both flash scripts; env overrides win. |
 | `conf/mediamtx.yml` | The mediamtx configuration: two on-demand streams from the one camera (`cam` 1080p30 for humans, `cam_low` 480p15 for the AI). |
 | `conf/serial_bridge.yaml` | Serial-bridge configuration (serial_port, baud, keepalive_ms, ack_timeout_ms, command_timeout_ms, command_timeout_ms_human (500 ms, human drives), control_start (drive/camera `ai`|`human`, default human), maintenance_start (default false; the CLI needs it on), state_file, socket_path). See `docs/serial-protocol.md`, "Bridge socket: control modes". Auto-discovered by `bridge.py` / `tankie-serial` as: `--config` wins, then the installed `/etc/tankie/serial_bridge.yaml`, then the checkout-relative `conf/` (dev execution). |
 | `brain/` | The AI brain package (issue #72, Phase 1 T1): the Pydantic contract every later task speaks in (`schemas.py`), the single-config-source loader (`config.py`), and `requirements.txt`. Phase 1 is scaffolding only — the reflex/deliberation loops land in Phase 2 (issue #69). |
@@ -275,6 +275,14 @@ bash raspberry_pi/flash_serial.sh
 # ...or flash over the air (the ESP must be reachable, e.g. on the tankie-esp AP)
 bash raspberry_pi/flash_ota.sh
 ```
+
+OTA needs a login (issue #201). The default is `Tankie` / `Tankie` on the ESP
+and in `conf/flash.conf`. **Change the defaults.** Set the ESP login with
+`tankie-serial.py ota-auth --user <name>` (maintenance mode on), then set
+`OTA_USER` / `OTA_PASS` in `conf/flash.conf` or `/etc/tankie/flash.env`.
+`flash_ota.sh` sends the login as an `Authorization` header from a 0600 temp
+file, so it never shows in `ps`, and it does not print it. See
+[docs/ota.md](../docs/ota.md).
 
 What `flash_serial.sh` does:
 

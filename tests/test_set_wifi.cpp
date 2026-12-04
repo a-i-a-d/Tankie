@@ -344,3 +344,151 @@ TEST(begin_clears_reboot_pending) {
   proto.begin();
   CHECK(!proto.rebootPending());
 }
+
+// ---------------------------------------------------------------------------
+// set_ota_auth (issue #201): store the OTA login, apply it through the hook,
+// ack it, never echo the password, never reboot.
+// ---------------------------------------------------------------------------
+
+static std::string g_otaHookUser;
+static std::string g_otaHookPass;
+static int g_otaHookCalls = 0;
+static void recordOtaHook(const char* user, const char* pass) {
+  g_otaHookUser = user;
+  g_otaHookPass = pass;
+  g_otaHookCalls++;
+}
+
+// Fresh state for the OTA tests: blank EEPROM, hook recording, no reboot.
+static void resetOta() {
+  resetWifi();
+  proto.setOtaAuthHook(recordOtaHook);
+  g_otaHookUser.clear();
+  g_otaHookPass.clear();
+  g_otaHookCalls = 0;
+  host_restart_count = 0;
+  host_long_delay_count = 0;
+}
+
+// T1 - valid set: ack with the id echoed, stored, hook applied, no reboot.
+TEST(set_ota_auth_stores_and_applies) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"hunter22secret\",\"id\":9}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1,\"id\":9}"));
+  CHECK_EQ_INT(g_otaHookCalls, 1);
+  CHECK(g_otaHookUser == "alice");
+  CHECK(g_otaHookPass == "hunter22secret");
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  CHECK(user == "alice");
+  CHECK(pass == "hunter22secret");
+  // No reboot: the flag stays clear and the ESP is not restarted.
+  CHECK(!proto.rebootPending());
+  proto.loop();
+  CHECK_EQ_INT(host_restart_count, 0);
+  CHECK_EQ_INT(host_long_delay_count, 0);
+}
+
+// T2 - the password never appears in any line the ESP emits.
+TEST(set_ota_auth_never_echoes_password) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"hunter22secret\"}");
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"abc\"}");                 // rejected
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice:x\","
+                   "\"password\":\"hunter22secret\"}");      // rejected
+  proto.loop();                                              // state line
+  CHECK(!capturedContains("hunter22secret"));
+  CHECK(!capturedContains("abc\""));
+  CHECK(capturedContains("{\"type\":\"ack\",\"seq\":1}"));
+}
+
+// T3 - missing user / password -> missing error, nothing stored.
+TEST(set_ota_auth_missing_fields_are_errors) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"password\":\"hunter22secret\"}");
+  CHECK(capturedContains("\"code\":\"missing\""));
+  CHECK(capturedContains("\"field\":\"user\""));
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\"}");
+  CHECK(capturedContains("\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));   // nothing saved
+}
+
+// T4 - invalid values -> range error on the right field, nothing stored.
+TEST(set_ota_auth_invalid_values_are_errors) {
+  resetOta();
+  // user with ':'
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"a:b\",\"password\":\"hunter22\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  // empty user
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"\",\"password\":\"hunter22\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  // password too short
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"abc\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  // password 65 chars: over the cap, must not be cut to 64 and accepted
+  char pass65[OTA_MAX_PASS + 2];
+  memset(pass65, 'p', OTA_MAX_PASS + 1); pass65[OTA_MAX_PASS + 1] = '\0';
+  char line[256];
+  std::snprintf(line, sizeof(line), "{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"%s\"}", pass65);
+  proto.injectLine(line);
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  // user 33 chars
+  char user33[OTA_MAX_USER + 2];
+  memset(user33, 'u', OTA_MAX_USER + 1); user33[OTA_MAX_USER + 1] = '\0';
+  std::snprintf(line, sizeof(line), "{\"cmd\":\"set_ota_auth\",\"user\":\"%s\",\"password\":\"hunter22\"}", user33);
+  proto.injectLine(line);
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  // non-string password
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":1234}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+  CHECK(!proto.rebootPending());
+}
+
+// T5 - a Wi-Fi save keeps the OTA login, and an OTA save keeps the Wi-Fi.
+TEST(set_ota_auth_and_set_wifi_keep_each_other) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie-lan\",\"pass\":\"hunter2\"}");
+  CHECK(proto.rebootPending());
+  proto.begin();                       // a reboot would clear this; emulate the next boot
+  Serial.clearCapture();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"hunter22secret\"}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid == "tankie-lan");     // Wi-Fi kept
+  CHECK(out.otaUser == "alice");
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"other-lan\",\"pass\":\"hunter3\"}");
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid == "other-lan");
+  CHECK(out.otaUser == "alice");       // OTA login kept across the Wi-Fi save
+  CHECK(out.otaPass == "hunter22secret");
+}
+
+// T6 - set_wifi reset (factory reset) also clears the OTA login.
+TEST(set_wifi_reset_clears_ota_login) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"hunter22secret\"}");
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"reset\":true}");
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  CHECK(user == "Tankie");
+  CHECK(pass == "Tankie");
+}
+
+// T7 - the line from the real serial reader (the bridge's exact form).
+TEST(set_ota_auth_via_serial_reader) {
+  resetOta();
+  host_feed_serial("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"hunter22secret\",\"id\":3}\n");
+  proto.loop();
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1,\"id\":3}"));
+  CHECK(!capturedContains("hunter22secret"));
+  CHECK_EQ_INT(g_otaHookCalls, 1);
+}

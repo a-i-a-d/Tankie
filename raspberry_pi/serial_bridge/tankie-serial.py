@@ -20,6 +20,9 @@ Usage:
   tankie-serial.py wifi --reset          # wipe stored WiFi config (issue #56)
   tankie-serial.py wifi                  # query current ssid/mode/ip (issue #56)
   tankie-serial.py reboot                # reboot the ESP on demand (issue #56)
+  tankie-serial.py ota-auth --user Tankie   # set the ESP OTA login (issue #201); the
+                                         # password is prompted (no echo) or read from
+                                         # stdin, never taken from the command line
   tankie-serial.py raw --port /dev/ttyS0          # direct, no daemon
 
   --raw    Talk directly to the serial port (bypass the daemon).
@@ -34,6 +37,7 @@ then restart the bridge. Without that the daemon replies code "mode".
 """
 
 import argparse
+import getpass
 import json
 import os
 import socket
@@ -58,6 +62,19 @@ def load_config(path):
         with open(path) as f:
             cfg.update(yaml.safe_load(f) or {})
     return cfg
+
+
+def read_ota_password():
+    """Read the OTA password from the terminal (no echo) or from one line of
+    stdin. It is never a command-line argument, so `ps` cannot show it. It is
+    never printed."""
+    if sys.stdin.isatty():
+        password = getpass.getpass("OTA password: ")
+    else:
+        password = sys.stdin.readline().rstrip("\r\n")
+    if not password:
+        sys.exit("no OTA password given (prompt or stdin)")
+    return password
 
 
 def send_via_socket(cfg, cmd):
@@ -167,6 +184,9 @@ def main():
 
     sub.add_parser("reboot", help="reboot the ESP on demand (issue #56)")
 
+    oa = sub.add_parser("ota-auth", help="set the ESP OTA login (issue #201)")
+    oa.add_argument("--user", required=True, help="OTA user: 1-32 printable ASCII, no ':'")
+
     args = ap.parse_args()
 
     # Resolve config
@@ -216,6 +236,10 @@ def main():
             cmd = {"cmd": "get_wifi"}
     elif args.cmd == "reboot":
         cmd = {"cmd": "reboot"}
+    elif args.cmd == "ota-auth":
+        # The password is read here and sent once; it is not printed.
+        cmd = {"cmd": "set_ota_auth", "user": args.user,
+               "password": read_ota_password()}
     else:
         ap.error(f"unknown command {args.cmd}")
 

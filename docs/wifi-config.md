@@ -39,10 +39,12 @@ corrupt fs-OTA no longer wipes the WiFi credentials and strands the ESP on the
 `tankie-esp` config portal.
 
 The blob is a small length-prefixed structure (magic + version +
-ssid/pass/ip/gateway + a trailing CRC32) managed by
+ssid/pass/ip/gateway, plus the OTA login user/pass from version 2 on (issue #201),
+and a trailing CRC32) managed by
 [`wificfg.h`](../tankie/wificfg.h) / [`wificfg.cpp`](../tankie/wificfg.cpp); a
 blank or corrupt sector is detected via the magic + CRC and cleanly falls back
-to the config portal.
+to the config portal. A version-1 blob (written before the OTA login existed)
+still reads its Wi-Fi fields; it has no OTA login, so the defaults apply.
 
 > The `set_wifi` / `get_wifi` serial commands write to this **same** sector —
 > see [serial-protocol.md](serial-protocol.md) — so the web and serial config

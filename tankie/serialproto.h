@@ -19,6 +19,11 @@
 //   {"cmd":"get_wifi"}                  (issue #56: echo ssid/mode/ip)
 //   {"cmd":"reboot"}                    (issue #56: reboot the ESP on demand,
 //        e.g. so a Pi-only agent can restart the tank without power-cycling)
+//   {"cmd":"set_ota_auth","user":"Tankie","password":"Tankie"}
+//        (issue #201: store the OTA login (ElegantOTA HTTP Basic) in the EEPROM
+//         config and apply it at once. user 1-32 printable ASCII without ':',
+//         password 4-64 printable ASCII. No reboot. The password is never
+//         echoed: the reply is the plain ack/error.)
 //   {"cmd":"hello"}                    (issue #212: re-send the hello line below;
 //        read-only, no ack, no seq bump. Additive: proto stays 2, and older
 //        proto-2 firmware ignores the unknown command)
@@ -77,6 +82,11 @@ public:
   // True while a set_wifi save/reset is pending a reboot (issue #56).
   bool          rebootPending() const { return rebootPending_; }
 
+  // Issue #201: hook run by set_ota_auth after the new OTA login is stored,
+  // so the sketch can apply it (ElegantOTA.setAuth). Gets the validated user
+  // and password; the hook must not log the password.
+  void setOtaAuthHook(void (*hook)(const char* user, const char* pass)) { otaAuthHook_ = hook; }
+
   // Issue #153: optional hook run before (and again right before the restart
   // of) a pending reboot, so the sketch can stop the motors.
   void setPreRebootHook(void (*hook)()) { preRebootHook_ = hook; }
@@ -119,6 +129,7 @@ private:
   bool          watchdogFired_;
   bool          rebootPending_;   // issue #56: set_wifi save/reset awaiting reboot
   void        (*preRebootHook_)() = nullptr;   // issue #153
+  void        (*otaAuthHook_)(const char* user, const char* pass) = nullptr;   // issue #201
   void          haltForReboot();
   unsigned long lastDriveCmdMs_;
   unsigned long lastStateBroadcastMs_;
@@ -174,6 +185,7 @@ private:
   void handleSetWifi(const char* line);     // issue #56
   void handleGetWifi();                     // issue #56
   void handleReboot();                      // issue #56
+  void handleSetOtaAuth(const char* line);  // issue #201
   void checkWatchdog();
   void stepSweep();
   void readSerial();

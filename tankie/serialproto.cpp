@@ -261,6 +261,8 @@ void SerialProto::dispatchLine(const char* line, size_t len) {
     handleGetWifi();
   } else if (strcmp(cmd, "reboot") == 0) {
     handleReboot();
+  } else if (strcmp(cmd, "set_ota_auth") == 0) {
+    handleSetOtaAuth(line);
   } else if (strcmp(cmd, "hello") == 0) {
     // Issue #212: re-send the boot hello line (same format), so a bridge that
     // restarted while the ESP kept running can learn the proto. Read-only: no
@@ -476,7 +478,7 @@ void SerialProto::handleSetWifi(const char* line) {
   cfg.ip = String(ip);
   cfg.gateway = String(gateway);
 
-  if (!wifiCfgSave(cfg)) {
+  if (!wifiCfgSaveWifi(cfg)) {   // keeps the stored OTA login (issue #201)
     emitError("range", "ssid");   // encode / EEPROM commit failed
     return;
   }
@@ -496,6 +498,34 @@ void SerialProto::handleGetWifi() {
   const char* ip = "0.0.0.0";
   if (netState.ip.length() > 0) ip = netState.ip.c_str();
   emitWifi(ssid, mode, ip);
+}
+
+// ---------------------------------------------------------------------------
+// set_ota_auth (issue #201)
+// ---------------------------------------------------------------------------
+
+void SerialProto::handleSetOtaAuth(const char* line) {
+  // Store the OTA login in the EEPROM config blob and apply it now (no reboot).
+  // Never print or echo user/pass: the reply is only an ack or an error.
+  // jsonGetString() fails for a value longer than its buffer, which is
+  // reported as range, so a long value is never silently cut short.
+  char user[OTA_MAX_USER + 8];
+  char pass[OTA_MAX_PASS + 16];
+  if (!findTopLevelKey(line, "user")) { emitError("missing", "user"); return; }
+  if (!jsonGetString(line, "user", user, sizeof(user))) { emitError("range", "user"); return; }
+  if (!findTopLevelKey(line, "password")) { emitError("missing", "password"); return; }
+  if (!jsonGetString(line, "password", pass, sizeof(pass))) { emitError("range", "password"); return; }
+
+  if (!otaUserValid(user)) { emitError("range", "user"); return; }
+  if (!otaPassValid(pass)) { emitError("range", "password"); return; }
+
+  if (!wifiCfgSaveOtaAuth(user, pass)) {
+    emitError("range", "user");   // EEPROM commit failed
+    return;
+  }
+  if (otaAuthHook_) otaAuthHook_(user, pass);
+  seq_++;
+  emitAck();
 }
 
 void SerialProto::handleReboot() {

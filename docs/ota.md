@@ -18,6 +18,12 @@ Arduino IDE:
 - click **Upload**
 
 ### Upload via ElegantOTA
+The OTA pages need a login (HTTP Basic, issue #201). The default is user
+`Tankie`, password `Tankie`. **Change both defaults.** Set your own login with
+`tankie-serial.py ota-auth --user <name>` (see below), and set the same values
+in `raspberry_pi/conf/flash.conf` (`OTA_USER` / `OTA_PASS`) or
+`/etc/tankie/flash.env` for `flash_ota.sh`.
+
 In the Arduino IDE, select **Sketch → Export Compiled Binary**. The exported
 `.bin` file will end up in the `tankie/build` folder. Upload it
 through the ElegantOTA page available at `http://<ip_of_tankie>/update`.
@@ -40,6 +46,21 @@ Follow the instructions for the USB data upload. It will fail if not connected
 via USB, but create the data `.bin` file in the **/tmp** directory. To find the
 exact name, look at the console output of the tool in the Arduino IDE. You can
 simply copy that file from `/tmp` and upload it via the ElegantOTA UI.
+
+### Changing the OTA login
+Until the Pi config tab exists (#199), set the login over the serial bridge.
+Maintenance mode must be on (`maintenance_start: true` in
+`serial_bridge.yaml`, or the bridge's maintenance toggle):
+
+```bash
+tankie-serial.py ota-auth --user alice     # prompts for the password (no echo)
+printf '%s\n' "$PW" | tankie-serial.py ota-auth --user alice   # or read one line from stdin
+```
+
+The password is never a command-line argument (that would show in `ps`), and
+it is never printed. The new login applies at once, with no reboot. The user is
+1–32 printable characters with no `:`, and the password is 4–64 printable
+characters. Use the new values in `flash.conf` for the next `flash_ota.sh` run.
 
 > **Why this survives:** the WiFi config is stored in the reserved EEPROM
 > flash sector `0x3FB000`, outside the LittleFS data partition, so an

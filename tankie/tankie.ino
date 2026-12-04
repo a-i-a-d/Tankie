@@ -2,8 +2,9 @@
 // ElegantOTA must therefore be built in async mode. That is a per-library
 // compile flag: build with -DELEGANTOTA_USE_ASYNC_WEBSERVER=1 (see README /
 // arduino-cli --build-property "compiler.cpp.extra_flags=-DELEGANTOTA_USE_ASYNC_WEBSERVER=1").
-// Control is serial-only (SerialProto). Port 80 serves the ElegantOTA page and
-// a tiny pointer page at "/"; the Wi-Fi config portal is on port 8080.
+// Control is serial-only (SerialProto). Port 80 serves the ElegantOTA page
+// (HTTP Basic login, issue #201) and a tiny pointer page at "/"; the Wi-Fi
+// config portal is on port 8080.
 #include <ElegantOTA.h>
 #include "tankdrive.h"
 #include "config.h"
@@ -11,6 +12,7 @@
 #include "serialproto.h"
 #include "wifimanager.h"
 #include "netstate.h"
+#include "wificfg.h"   // issue #201: OTA login in the EEPROM config
 #include <Servo.h>
 #include <ESP8266WiFi.h>
 #include <ESPAsyncTCP.h>
@@ -119,7 +121,33 @@ void setMotorsSafe() {
 // true = modem-sleep currently disabled.
 bool host_otaSleepDisabled = false;   // issue #133: defined here (single TU); extern in the shim header
 
+// OTA login (issue #201). The same credentials guard ElegantOTA (set with
+// ElegantOTA.setAuth) and /ota/powersave. They come from the EEPROM config
+// blob, or the defaults Tankie/Tankie when none are stored.
+String otaUser;
+String otaPass;
+
+// Store and apply new OTA credentials. Called at boot (loadOtaAuth) and by
+// the set_ota_auth serial command (SerialProto hook). ElegantOTA.setAuth()
+// copies the values, and it is safe to call again while the server runs.
+// Never log user or pass.
+void applyOtaAuth(const char* user, const char* pass) {
+  otaUser = user;
+  otaPass = pass;
+  ElegantOTA.setAuth(user, pass);
+}
+
+void loadOtaAuth() {
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  applyOtaAuth(user.c_str(), pass.c_str());
+}
+
 void otaPowersaveHandler(AsyncWebServerRequest *request) {
+  if (!request->authenticate(otaUser.c_str(), otaPass.c_str())) {
+    request->requestAuthentication();   // 401 + WWW-Authenticate (issue #201)
+    return;
+  }
   if (!request->hasParam("on")) {
     request->send(400, "text/plain", "missing ?on=true|false");
     return;
@@ -179,6 +207,7 @@ void setup() {
   }
 
   ElegantOTA.begin(&server);
+  loadOtaAuth();   // issue #201: OTA login from EEPROM, or Tankie/Tankie
 
   servoPan.attach(SERVO_PAN);
   servoTilt.attach(SERVO_TILT);
@@ -200,6 +229,7 @@ void setup() {
   // when nothing is saved or the network is unreachable.
   wifiManager.setPreRebootHook(stopMotorsBeforeReboot);
   serialProto.setPreRebootHook(stopMotorsBeforeReboot);
+  serialProto.setOtaAuthHook(applyOtaAuth);   // issue #201: set_ota_auth
   wifiManager.begin(APSSID, APPSK);
 
   // Port 80 serves a tiny static pointer page at "/" (the control UI moved

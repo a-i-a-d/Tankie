@@ -39,7 +39,7 @@ bool WiFiManager::saveStoredConfig() {
   cfg.pass = _pass;
   cfg.ip = _ip;
   cfg.gateway = _gateway;
-  bool ok = wifiCfgSave(cfg);
+  bool ok = wifiCfgSaveWifi(cfg);   // keeps the stored OTA login (issue #201)
   Serial.printf("[WiFiManager] %s config to EEPROM sector 0x3FB000\n",
                 ok ? "saved" : "FAILED to save");
   return ok;
