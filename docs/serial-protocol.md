@@ -45,7 +45,7 @@ that answers that line echoes the same `id` (`{"type":"ack","seq":3,"id":7}`,
 `{"type":"error","seq":3,"code":"range","field":"pan","id":7}`). Lines without
 an `id` (the Pi's 250 ms keep-alive drive, older Pi builds) get replies without
 one, exactly as before. The `id` is optional and does not change the shape of
-any other message. A non-integer `id` is ignored (not echoed). The Pi bridge
+any other message. A non-numeric `id` (e.g. a string) is ignored (not echoed); send integers only. The Pi bridge
 uses this to match each reply to its own request: an `ack` or `error` without
 the request's `id` never confirms that request.
 
