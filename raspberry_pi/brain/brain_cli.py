@@ -18,6 +18,11 @@ deliberation counters are in-memory in the running brain process, so the
 CLI reports them as ``null`` (they are only populated by ``Brain.state()``
 in-process / via the MCP ``state()`` tool, T8).
 
+The control modes (issue #195) come from the bridge's state file
+(``control`` / ``maintenance``). The file may be older than the bridge's live
+state, so ``modes.source`` is ``"state_file"``. A missing file or no ``control``
+block reads as paused.
+
 No IP addresses or model names in this module (A4); the task/state file
 paths come from the config source.
 """
@@ -31,6 +36,7 @@ from typing import Any, List, Optional
 
 from .brain import read_task_file, write_task_file
 from .config import BrainConfig, load_config
+from .control_modes import parse_control_state
 from .deliberate import read_tank_state
 
 __all__ = ["build_state", "cmd_task", "cmd_state", "main"]
@@ -38,6 +44,30 @@ __all__ = ["build_state", "cmd_task", "cmd_state", "main"]
 
 def _config() -> BrainConfig:
     return load_config()
+
+
+def _read_modes(state_file: Optional[str], human_mode_task: str) -> dict:
+    """The control modes from the bridge's state file (issue #195). Never raises."""
+    reply: Any = None
+    try:
+        if state_file:
+            with open(state_file) as f:
+                reply = json.load(f)
+    except (OSError, ValueError):
+        reply = None
+    snap = parse_control_state(reply)
+    return {
+        "source": "state_file",
+        "readable": snap.readable,
+        "drive": snap.drive,
+        "camera": snap.camera,
+        "maintenance": snap.maintenance,
+        "pan": snap.pan,
+        "tilt": snap.tilt,
+        "paused": not snap.drive_ai,
+        "paused_reason": snap.paused_reason,
+        "human_mode_task": human_mode_task,
+    }
 
 
 def build_state(config: BrainConfig) -> dict:
@@ -68,6 +98,7 @@ def build_state(config: BrainConfig) -> dict:
         "task": task,
         "last_reflex": None,
         "last_deliberation": None,
+        "modes": _read_modes(config.state_file, config.human_mode_task),
         "liveness": {
             "reflex_ticks": None,
             "reflex_stops_sent": None,
@@ -84,6 +115,7 @@ def build_state(config: BrainConfig) -> dict:
             "bridge_socket": config.bridge_socket,
             "state_file": config.state_file,
             "task_file": config.task_file,
+            "human_mode_task": config.human_mode_task,
         },
     }
 
@@ -116,11 +148,29 @@ def _render_pretty(state: dict) -> str:
         lines.append("  (no tank state available)")
     lines.append("")
     lines.append(f"Task: {state.get('task') or '(none)'}")
+    modes = state.get("modes") or {}
+    lines.append("")
+    lines.append("Modes")
+    if modes.get("readable"):
+        lines.append(f"  drive: {modes.get('drive')}")
+        lines.append(f"  camera: {modes.get('camera')}")
+        lines.append(f"  maintenance: {modes.get('maintenance')}")
+    else:
+        lines.append("  drive: unknown (no control state)")
+    if modes.get("paused"):
+        lines.append(f"  paused: yes ({modes.get('paused_reason')})")
+    else:
+        lines.append("  paused: no")
+    if modes.get("pan") is not None or modes.get("tilt") is not None:
+        lines.append(f"  pan/tilt: {modes.get('pan')}/{modes.get('tilt')}")
+    lines.append(f"  human_mode_task: {modes.get('human_mode_task')}")
+    lines.append(f"  source: {modes.get('source')}")
     cfg = state.get("config") or {}
     lines.append("")
     lines.append("Config")
     for key in ("vlm_model", "detection_model", "reflex_hz", "deliberate_hz",
-                "deliberate_frames", "bridge_socket", "state_file", "task_file"):
+                "deliberate_frames", "bridge_socket", "state_file", "task_file",
+                "human_mode_task"):
         if key in cfg:
             lines.append(f"  {key}: {cfg.get(key)}")
     return "\n".join(lines)

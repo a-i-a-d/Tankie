@@ -544,24 +544,17 @@ def test_brain_state_liveness_includes_frame_freshness(tmp_path):
     assert liveness["frame_frozen_s"] is None
 
 
-@pytest.mark.parametrize("flag", [True, False])
-def test_build_reflex_passes_idle_keepalive_from_config(tmp_path, flag):
-    """#184: reflex_idle_keepalive reaches the real ReflexLoop."""
+def test_brain_wires_one_control_mode_monitor_into_both_loops(tmp_path):
+    """#195: the reflex and deliberation loops read the same mode monitor."""
     log = CallLog()
-    cfg = BrainConfig(
-        **{**BrainConfig().__dict__,
-           "task_file": str(tmp_path / "task.json"),
-           "state_file": str(tmp_path / "state.json"),
-           "reflex_idle_keepalive": flag}
-    )
     brain = Brain(
-        cfg,
+        _cfg(tmp_path),
         bridge=FakeBridge(log),
         grabber=FakeGrabber(log),
         localai=FakeLocalAI(log),
-        deliberation_loop=object(),
         task_queue=TaskQueue(),
         pending_action=PendingAction(),
     )
-    assert brain._reflex is not None
-    assert brain._reflex._idle_keepalive is flag
+    assert brain._reflex is not None and brain._deliberation is not None
+    assert brain._reflex._modes is brain._modes
+    assert brain._deliberation._modes is brain._modes

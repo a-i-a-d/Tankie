@@ -22,12 +22,15 @@ the static IP as a local override until dnsmasq is set up on the Pi
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
 import yaml
+
+logger = logging.getLogger("brain.config")
 
 # --------------------------------------------------------------------------
 # env-var overrides (highest precedence). Only the three the #72 plan names.
@@ -40,8 +43,18 @@ _ENV_OVERRIDES = {
     "TANKIE_GRAB_STALE_S": "grab_stale_after_s",
     "TANKIE_REFLEX_BLOCK_CLASSES": "reflex_block_classes",
     "TANKIE_REFLEX_OBSTACLE_ENABLED": "reflex_obstacle_enabled",
-    "TANKIE_REFLEX_IDLE_KEEPALIVE": "reflex_idle_keepalive",
+    "TANKIE_HUMAN_MODE_TASK": "human_mode_task",
 }
+
+# Keys removed by issue #195 (superseded by the bridge control modes). They are
+# ignored, and load_config logs a warning when one is still set.
+_REMOVED_KEYS = {
+    "reflex_idle_keepalive": "superseded by the bridge control modes (#195)",
+}
+_REMOVED_ENV = ("TANKIE_REFLEX_IDLE_KEEPALIVE",)
+
+# What to do with the task when the drive mode switches ai -> human (#195).
+HUMAN_MODE_TASK_CHOICES = ("cancel", "pause")
 
 # --------------------------------------------------------------------------
 # Deliberation (System 2) default prompts (issue #81, T5; A2: configurable).
@@ -97,7 +110,7 @@ _SCALAR_FIELDS = (
     "reflex_steer_around",
     "reflex_arc_speed",
     "reflex_obstacle_enabled",
-    "reflex_idle_keepalive",
+    "human_mode_task",
     "state_file",
     "task_file",
     "data_log_dir",
@@ -171,7 +184,11 @@ class BrainConfig:
     reflex_steer_around: int = 60          # A3: steer magnitude when avoiding (configurable)
     reflex_arc_speed: int = 40             # forward speed while arcing around a side obstacle (configurable)
     reflex_obstacle_enabled: bool = False  # A2: off until depth (T15); on = detection-only avoidance
-    reflex_idle_keepalive: bool = True     # A4: true = drive 0 0 every idle tick; false = one stop, then quiet
+    # --- control modes (#195) ---
+    # On a drive-mode switch ai -> human: "cancel" clears the task, "pause"
+    # keeps it (it resumes when drive goes back to ai). Either way the pending
+    # action is cleared and the brain sends nothing while drive is human.
+    human_mode_task: str = "cancel"
     state_file: str = "/var/lib/tankie/state.json"
     # --- task file (T6, #82; Q5/A5: the cross-process task channel) ---
     # brain_cli.py / the MCP server write the task here; Brain polls it
@@ -239,6 +256,19 @@ def _coerce_scalar(name: str, value):
     return value
 
 
+def _coerce_human_mode_task(value) -> str:
+    """Normalise ``human_mode_task`` to ``cancel`` | ``pause`` (#195).
+
+    Case and surrounding spaces are ignored. Any other value (including a
+    non-string) falls back to ``cancel``, the default, with a warning.
+    """
+    if isinstance(value, str) and value.strip().lower() in HUMAN_MODE_TASK_CHOICES:
+        return value.strip().lower()
+    logger.warning("human_mode_task=%r is not one of %s; using 'cancel'",
+                   value, "|".join(HUMAN_MODE_TASK_CHOICES))
+    return "cancel"
+
+
 def _coerce_bool(name: str, value):
     """Coerce a string (from env) to bool for a boolean field.
 
@@ -247,7 +277,7 @@ def _coerce_bool(name: str, value):
     """
     if not isinstance(value, str):
         return value
-    if name in ("reflex_obstacle_enabled", "reflex_idle_keepalive"):
+    if name == "reflex_obstacle_enabled":
         if value.strip().lower() in ("1", "true", "yes", "on"):
             return True
         if value.strip().lower() in ("0", "false", "no", "off"):
@@ -288,6 +318,14 @@ def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -
         path = env.get("TANKIE_BRAIN_CONFIG") or default_config_path()
     data = _read_yaml(Path(path))
 
+    for key, why in _REMOVED_KEYS.items():
+        if key in data:
+            logger.warning("brain.yaml: %s is removed and ignored: %s", key, why)
+    for env_name in _REMOVED_ENV:
+        if env.get(env_name):
+            logger.warning("environment: %s is removed and ignored "
+                           "(superseded by the bridge control modes, #195)", env_name)
+
     base = BrainConfig()  # 3) built-in defaults
     values = {name: getattr(base, name) for name in _SCALAR_FIELDS}
 
@@ -306,8 +344,7 @@ def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -
         values.get("reflex_block_classes"))
     values["reflex_obstacle_enabled"] = _coerce_bool(
         "reflex_obstacle_enabled", values.get("reflex_obstacle_enabled"))
-    values["reflex_idle_keepalive"] = _coerce_bool(
-        "reflex_idle_keepalive", values.get("reflex_idle_keepalive"))
+    values["human_mode_task"] = _coerce_human_mode_task(values.get("human_mode_task"))
 
     return BrainConfig(
         **values,

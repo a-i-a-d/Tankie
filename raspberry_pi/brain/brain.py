@@ -15,17 +15,20 @@ bridge writer.
 
 Safety invariants enforced here:
   * **Invariant 1** (single writer) — the Brain never talks to the bridge
-    directly; only the reflex loop writes drive commands.
+    directly; only the reflex loop writes drive commands. (The control-mode
+    monitor only *reads* the bridge state.)
   * **Invariant 4** (never crash) — a component that fails to construct or
     start is *logged and skipped*; the brain continues with what it has
     (a dead perception stack is a stop, never a free drive).
-  * **Keep-alive** (issue #82 "decided context") — the reflex loop sends an
-    idle ``drive 0 0`` every tick (10 Hz; ``reflex_idle_keepalive: true``,
-    the default) or, with ``reflex_idle_keepalive: false``, one confirmed stop
-    and then silence (A4, so a human can take over) and one final
+  * **Keep-alive** (issue #82 "decided context") — in ``ai`` drive mode the
+    reflex loop sends an idle ``drive 0 0`` every tick (10 Hz) and one final
     ``drive 0 0`` in ``stop()``; the Brain "owns keep-alive" by keeping the
     reflex loop alive and guaranteeing ``stop()`` runs it (a stale command
     can't persist).
+  * **Control modes** (issue #195) — the bridge's drive mode gates both loops:
+    while it is not ``ai`` (or cannot be read) nothing is sent and no VLM call
+    is made. A switch to ``human`` cancels or pauses the task
+    (``human_mode_task``), and the pending action is always cleared.
 
 Start order (each step idempotent; a failure is logged and the brain
 continues with what it has):
@@ -58,6 +61,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from .config import BrainConfig
+from .control_modes import MODE_POLL_S, ControlModeMonitor, ControlSnapshot
 from .deliberate import DeliberationLoop, read_tank_state
 from .pending_action import PendingAction
 from .reflex import ReflexController, ReflexLoop
@@ -184,6 +188,7 @@ class Brain:
         deliberation_loop: Any = None,
         task_queue: Any = None,
         pending_action: Any = None,
+        modes: Any = None,
     ) -> None:
         self._cfg = config
         self._task_queue = task_queue if task_queue is not None else TaskQueue()
@@ -191,6 +196,14 @@ class Brain:
 
         # -- construct (or adopt) the components, in start order ----------
         self._bridge = bridge if bridge is not None else self._build_bridge()
+        # #195: one shared monitor reads the bridge control modes for both
+        # loops. Its transitions clear the pending action and, for "cancel",
+        # the task.
+        self._modes = (
+            modes if modes is not None
+            else ControlModeMonitor(
+                self._bridge, poll_s=MODE_POLL_S, on_change=self._on_mode_change)
+        )
         self._grabber = grabber if grabber is not None else self._build_grabber()
         self._localai = localai if localai is not None else self._build_localai()
         self._controller = (
@@ -277,7 +290,7 @@ class Brain:
                 # pan/tilt it clears the slot so it is not re-sent every tick.
                 pending_clear=self._pending.clear,
                 hz=self._cfg.reflex_hz,
-                idle_keepalive=bool(self._cfg.reflex_idle_keepalive),
+                modes=self._modes,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("brain: ReflexLoop construction failed: %s", exc)
@@ -304,10 +317,29 @@ class Brain:
                 # issue #109: skip the VLM call when the newest distinct
                 # frame is older than this (frozen camera = no motion call).
                 max_frame_age_s=self._cfg.deliberate_max_frame_age_s,
+                modes=self._modes,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("brain: DeliberationLoop construction failed: %s", exc)
             return None
+
+    # -- control modes (issue #195) -------------------------------------
+    def _on_mode_change(self, kind: str, snap: ControlSnapshot) -> None:
+        """Apply a drive-mode transition (called by the monitor, never raises).
+
+        Always clears the pending action, so returning to ``ai`` never resumes
+        a stale proposal. On an explicit ``ai`` -> ``human`` switch the task is
+        cancelled (``human_mode_task: cancel``) or kept (``pause``).
+        """
+        try:
+            self._pending.clear()
+        except Exception:  # noqa: BLE001
+            pass
+        if kind == "human" and self._cfg.human_mode_task == "cancel":
+            self.clear_task()
+            logger.info("brain: drive switched to human; task cancelled")
+        elif kind == "human":
+            logger.info("brain: drive switched to human; task paused (kept)")
 
     # -- lifecycle --------------------------------------------------------
     def start(self) -> None:
@@ -340,9 +372,9 @@ class Brain:
         """Stop all components in the reverse order (idempotent, never raises).
 
         Stop order (reverse of start): deliberation -> reflex (final
-        ``drive 0 0``) -> grabber -> localai.close(). The reflex loop's
-        ``stop()`` sends one final ``drive 0 0`` (invariant 2) so the tank is
-        never left coasting.
+        ``drive 0 0``, unless drive is human) -> grabber -> localai.close(). The
+        reflex loop's ``stop()`` sends one final ``drive 0 0`` (invariant 2) so
+        the tank is never left coasting.
         """
         self._stop_event.set()  # unblock run() (A4: stop() is the exit path)
         with self._lock:
@@ -492,14 +524,17 @@ class Brain:
 
         Shape (Q7): ``tank`` (full :class:`TankState` via
         :func:`read_tank_state`, Q6), ``task``, ``last_reflex``,
-        ``last_deliberation``, ``liveness``, and a ``config`` summary.
-        Never raises.
+        ``last_deliberation``, ``modes`` (#195: drive/camera mode, maintenance,
+        ``paused`` and ``paused_reason``, pan/tilt), ``liveness``, and a
+        ``config`` summary. ``modes`` reads the bridge (a short socket call,
+        cached), so it is the live view. Never raises.
         """
         return {
             "tank": self._tank_state(),
             "task": self._task_queue.current(),
             "last_reflex": self._last_reflex(),
             "last_deliberation": self._last_deliberation(),
+            "modes": self._modes_state(),
             "liveness": {
                 "reflex_ticks": self._safe_get(self._reflex, "ticks"),
                 "reflex_stops_sent": self._safe_get(self._reflex, "stops_sent"),
@@ -521,7 +556,31 @@ class Brain:
                 "bridge_socket": self._cfg.bridge_socket,
                 "state_file": self._cfg.state_file,
                 "task_file": self._cfg.task_file,
+                "human_mode_task": self._cfg.human_mode_task,
             },
+        }
+
+    def _modes_state(self) -> dict:
+        """The control modes and why the brain is paused (issue #195). Never raises."""
+        try:
+            snap = self._modes.current()
+        except Exception:  # noqa: BLE001
+            snap = None
+        if snap is None:
+            return {"readable": False, "drive": None, "camera": None,
+                    "maintenance": False, "pan": None, "tilt": None,
+                    "paused": True, "paused_reason": "no control-mode source",
+                    "human_mode_task": self._cfg.human_mode_task}
+        return {
+            "readable": snap.readable,
+            "drive": snap.drive,
+            "camera": snap.camera,
+            "maintenance": snap.maintenance,
+            "pan": snap.pan,
+            "tilt": snap.tilt,
+            "paused": not snap.drive_ai,
+            "paused_reason": snap.paused_reason,
+            "human_mode_task": self._cfg.human_mode_task,
         }
 
     def _tank_state(self) -> Optional[dict]:

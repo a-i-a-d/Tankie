@@ -19,6 +19,12 @@ Safety invariants enforced here:
     (the last good deliberation stays in force).
   * **A4** — a ``say`` field in the Action is *logged only* for now; TTS
     wiring lands with T10.
+  * **Control modes (#195)** — while the bridge's drive mode is not ``ai``
+    the loop makes **no VLM call** and clears the pending slot. A VLM answer
+    that comes back after a mode change (the epoch moved, or drive is no
+    longer ``ai``) is discarded, so returning to ``ai`` never resumes a stale
+    proposal. While the camera mode is ``human`` the prompt says so and gives
+    the current pan/tilt.
 
 The VLM prompt is fully **configurable** (A2): ``deliberate_system_prompt``
 and ``deliberate_user_prompt_template`` come from the config source
@@ -40,6 +46,7 @@ from typing import Any, Mapping, Optional, Sequence
 from pydantic import ValidationError
 
 from .config import DEFAULT_SYSTEM_PROMPT, DEFAULT_USER_PROMPT_TEMPLATE
+from .control_modes import parse_control_state
 from .reflex import frame_to_b64
 from .schemas import Action, TankState
 
@@ -97,6 +104,7 @@ def build_vlm_prompt(
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     user_prompt_template: str = DEFAULT_USER_PROMPT_TEMPLATE,
     frame_age_s: Optional[float] = None,
+    camera_human: Optional[Mapping[str, Any]] = None,
 ) -> list:
     """Build the ``[system, user]`` message list for the VLM call (A2/A3).
 
@@ -107,6 +115,12 @@ def build_vlm_prompt(
     frozen stream. All prompt strings are configurable so the phrasing can
     change without a code edit. The user message carries the task + state +
     frame age text; the T2 client appends the image parts to it.
+
+    ``camera_human`` (issue #195): when given (a mapping with the current
+    ``pan`` / ``tilt``, or ``None`` values), a fixed note is appended to the
+    user message saying a human controls the camera, not the model, and giving
+    the current pan/tilt. It is appended after the template, so it also applies
+    to a custom template that has no placeholder for it.
     Never raises.
     """
     state_str = format_state(state)
@@ -125,10 +139,25 @@ def build_vlm_prompt(
             f"Current task: {task}\nTank state: {state_str}\n"
             f"Newest frame age: {frame_age_str}"
         )
+    if camera_human is not None:
+        user_text = f"{user_text}\n{_camera_human_note(camera_human)}"
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_text},
     ]
+
+
+def _camera_human_note(camera_human: Mapping[str, Any]) -> str:
+    """The prompt note for a human-controlled camera (issue #195). Never raises."""
+    pan = camera_human.get("pan")
+    tilt = camera_human.get("tilt")
+    pan_str = "unknown" if pan is None else str(pan)
+    tilt_str = "unknown" if tilt is None else str(tilt)
+    return (
+        "Camera control: a human operator controls the camera, not you. "
+        f"Current pan={pan_str}, tilt={tilt_str}. "
+        "Do not propose pan or tilt: leave them null and decide the drive only."
+    )
 
 
 def read_state_file(path: Any) -> Optional[TankState]:
@@ -236,6 +265,7 @@ class DeliberationLoop:
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         user_prompt_template: str = DEFAULT_USER_PROMPT_TEMPLATE,
         max_frame_age_s: float = 5.0,
+        modes: Any = None,
     ) -> None:
         self._grabber = grabber
         self._localai = localai
@@ -249,6 +279,8 @@ class DeliberationLoop:
         # issue #109: skip the VLM call when the newest distinct frame is
         # older than this (a frozen camera must not drive a motion decision).
         self._max_frame_age_s = max(0.0, float(max_frame_age_s))
+        # #195: a ControlModeMonitor (or None = no mode gate, unit-test use).
+        self._modes = modes
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -331,7 +363,25 @@ class DeliberationLoop:
         except Exception:  # noqa: BLE001
             pass
 
+    def _mode_snapshot(self) -> Any:
+        """The current control-mode snapshot, or ``None`` with no monitor wired.
+
+        A failing monitor counts as paused (returns a paused stub).
+        """
+        if self._modes is None:
+            return None
+        try:
+            return self._modes.current()
+        except Exception:  # noqa: BLE001
+            return parse_control_state(None)
+
     def _tick(self) -> None:
+        # 0) control modes (#195): drive not ai => no VLM call, pending cleared.
+        snap = self._mode_snapshot()
+        if snap is not None and not snap.drive_ai:
+            self._clear_pending()
+            return
+
         # 1) task — no task, don't burn tokens.
         task = self._current_task()
         if task is None:
@@ -365,12 +415,17 @@ class DeliberationLoop:
         #    (issue #82, Q6/A6) so the VLM sees the real tank state.
         state = read_tank_state(self._state_file) if self._state_file else None
 
-        # 4) prompt (A2: configurable) — carries the frame age (issue #109).
+        # 4) prompt (A2: configurable) — carries the frame age (issue #109)
+        #    and, while the camera is human, the note + pan/tilt (issue #195).
+        camera_human = None
+        if snap is not None and not snap.camera_ai:
+            camera_human = {"pan": snap.pan, "tilt": snap.tilt}
         messages = build_vlm_prompt(
             task, state,
             system_prompt=self._system_prompt,
             user_prompt_template=self._user_template,
             frame_age_s=frame_age_s,
+            camera_human=camera_human,
         )
 
         # 5) VLM call (the T2 client applies timeouts.chat_s internally).
@@ -380,6 +435,14 @@ class DeliberationLoop:
             return
         res = self._localai.chat(messages, images_b64=images_b64, task=task)
         self.calls += 1
+        # #195: the mode may have changed during the call. Drop the answer if
+        # drive is no longer ai or the session changed (epoch), so a stale
+        # proposal never reaches the slot.
+        if snap is not None and not self._still_same_ai_session(snap):
+            logger.info("deliberate: control mode changed during the VLM call; "
+                        "discarding its answer")
+            self._clear_pending()
+            return
         if not isinstance(res, Mapping) or not res.get("ok"):
             self.errors += 1
             err = res.get("error") if isinstance(res, Mapping) else "no result"
@@ -410,6 +473,15 @@ class DeliberationLoop:
         # 8) A4: a `say` field is logged only for now (TTS lands with T10).
         if action.say:
             logger.info("deliberate: VLM says: %s", action.say)
+
+    def _still_same_ai_session(self, before: Any) -> bool:
+        """True when the drive mode is still ``ai`` in the same session as ``before``."""
+        after = self._mode_snapshot()
+        return (
+            after is not None
+            and after.drive_ai
+            and after.epoch == before.epoch
+        )
 
     def _loop(self) -> None:
         period = 1.0 / self._hz

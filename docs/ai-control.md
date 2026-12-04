@@ -42,9 +42,14 @@ WebSocket control path and web UI were removed in #200.
 - **Control modes (issue #193):** the bridge accepts AI-source commands only
   while the matching mode is `ai`. `ai_control.py` (`src: ai`) needs drive and
   camera mode `ai`, and the brain (`src: brain`) needs drive mode `ai` too. The
-  brain's commands are rejected (`code: "mode"`) in human mode until #195 makes
-  it honour the modes. The UI switches the mode (`control` command); a stop
-  while drive mode is `ai` is the kill switch and switches drive back to human.
+  UI switches the mode (`control` command); a stop while drive mode is `ai` is
+  the kill switch and switches drive back to human.
+- **The brain honours the modes (issue #195):** it reads the bridge state. While
+  drive mode is `human` (or the state can't be read) it sends nothing and makes
+  no VLM calls. Switching to `human` cancels the task (`human_mode_task: cancel`,
+  the default) or keeps it (`pause`; it resumes when drive goes back to `ai`).
+  While camera mode is `human` it drives on but sends no pan/tilt, and the
+  prompt tells the model it does not control the camera.
   See [serial-protocol.md](serial-protocol.md#bridge-socket-control-modes-maintenance-kill-switch-issue-193).
 - **Pan/tilt:** the firmware clamps `pan`/`tilt` values to the 0–180 servo
   range; the AI tools already use relative moves (`up`/`down`/`left`/`right`/

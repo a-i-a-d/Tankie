@@ -123,6 +123,15 @@ sudo systemctl disable --now tankie-brain   # keep it from starting at boot
 To run the brain CLI (`brain_cli`) against the installed config, export
 `TANKIE_BRAIN_CONFIG=/etc/tankie/brain.yaml` first.
 
+**Control modes (issue #195).** The brain follows the bridge's drive and camera
+modes. While drive is `human` (or the bridge can't be read) it sends nothing and
+makes no VLM calls. A switch to human cancels the task, or keeps it when
+`human_mode_task: pause` is set in `brain.yaml` (env `TANKIE_HUMAN_MODE_TASK`).
+While camera is `human` the brain drives on but sends no pan/tilt. The old
+`reflex_idle_keepalive` option is gone: a key left in `brain.yaml` is ignored,
+with a warning in the log. `brain_cli state` shows the modes from the bridge's
+state file.
+
 ## Pi UI (control and config page)
 
 The Pi UI is a small FastAPI app (`ui/`, served by uvicorn) that will hold the
