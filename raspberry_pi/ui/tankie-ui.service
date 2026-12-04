@@ -1,0 +1,35 @@
+# Tankie Pi UI — FastAPI control/config page behind HTTP Basic auth (issue #197).
+#
+# Installed by setup-ui.sh to /etc/systemd/system/tankie-ui.service.
+#   package -> /usr/local/lib/tankie/ui      venv -> /usr/local/lib/tankie/ui-venv
+#   config  -> /etc/tankie/ui.yaml           (TANKIE_UI_CONFIG)
+#
+#   systemctl status tankie-ui
+#   journalctl -u tankie-ui -f
+[Unit]
+Description=Tankie UI (web control and config, HTTP Basic auth)
+Documentation=https://github.com/a-i-a-d/Tankie/issues/197
+After=network.target tankie-serial.service
+Wants=tankie-serial.service
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+# `python -m ui` resolves the package from the working directory.
+WorkingDirectory=/usr/local/lib/tankie
+Environment=TANKIE_UI_CONFIG=/etc/tankie/ui.yaml
+ExecStart=/usr/local/lib/tankie/ui-venv/bin/python -m ui
+Restart=always
+RestartSec=2
+# Lower CPU priority than the serial bridge, so the web server yields under load.
+Nice=5
+TimeoutStopSec=5
+KillMode=mixed
+
+# Hardening (best-effort on a Pi Zero)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

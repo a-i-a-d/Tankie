@@ -1,0 +1,181 @@
+"""Configuration for the Pi UI (issue #197).
+
+Source: a YAML file, ``/etc/tankie/ui.yaml`` by default. The path can be
+overridden with the ``TANKIE_UI_CONFIG`` environment variable (or the
+``--config`` CLI flag, which wins). A missing file is not an error: the
+built-in defaults apply, so the UI still starts on a fresh system.
+
+Layout (see ``conf/ui.yaml``)::
+
+    host: 0.0.0.0
+    port: 8090
+    bridge_socket: /run/tankie/bridge.sock
+    bridge_timeout_s: 1.0
+    auth:
+      username: Tankie
+      password_hash: scrypt$...     # written by `set-password`; absent = default
+
+The file holds a password hash, never the plain password. ``write_auth``
+is the one place that writes credentials; the config tab (#199) reuses it.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+import yaml
+
+__all__ = [
+    "ConfigError",
+    "UIConfig",
+    "DEFAULT_CONFIG_PATH",
+    "DEFAULT_USERNAME",
+    "DEFAULT_PASSWORD",
+    "resolve_config_path",
+    "load_config",
+    "write_auth",
+]
+
+DEFAULT_CONFIG_PATH = "/etc/tankie/ui.yaml"
+DEFAULT_USERNAME = "Tankie"
+# Shipped default (issue #197, D19). The UI logs a warning while it is in use.
+DEFAULT_PASSWORD = "Tankie"
+DEFAULT_HOST = "0.0.0.0"
+# 8090: 8080 is the LocalAI API default in this repo (brain config) and the
+# ESP config portal; mediamtx uses 8554/8888/8889/8189/9997/1935.
+DEFAULT_PORT = 8090
+DEFAULT_BRIDGE_SOCKET = "/run/tankie/bridge.sock"
+DEFAULT_BRIDGE_TIMEOUT_S = 1.0
+
+
+class ConfigError(ValueError):
+    """The config file exists but is not usable (bad YAML or a bad value)."""
+
+
+@dataclass(frozen=True)
+class UIConfig:
+    host: str = DEFAULT_HOST
+    port: int = DEFAULT_PORT
+    bridge_socket: str = DEFAULT_BRIDGE_SOCKET
+    bridge_timeout_s: float = DEFAULT_BRIDGE_TIMEOUT_S
+    username: str = DEFAULT_USERNAME
+    # None means "no credentials stored": the default password applies.
+    password_hash: Optional[str] = None
+    source: str = field(default="defaults", compare=False)
+
+    @property
+    def uses_default_password(self) -> bool:
+        return self.password_hash is None
+
+
+def resolve_config_path(explicit: Optional[str] = None) -> str:
+    """``explicit`` (CLI flag) > ``TANKIE_UI_CONFIG`` > ``/etc/tankie/ui.yaml``."""
+    if explicit:
+        return explicit
+    return os.environ.get("TANKIE_UI_CONFIG") or DEFAULT_CONFIG_PATH
+
+
+def _read_mapping(path: Path) -> dict:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+    return raw
+
+
+def _as_str(data: dict, key: str, default: str, where: str) -> str:
+    value = data.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{where}{key}: must be a non-empty string")
+    return value
+
+
+def load_config(path: Optional[str] = None) -> UIConfig:
+    """Load the UI config. ``path=None`` uses :func:`resolve_config_path`."""
+    resolved = Path(resolve_config_path(path))
+    if not resolved.exists():
+        return UIConfig()
+    data = _read_mapping(resolved)
+
+    port = data.get("port", DEFAULT_PORT)
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ConfigError(f"{resolved}: port must be an integer 1-65535")
+
+    timeout = data.get("bridge_timeout_s", DEFAULT_BRIDGE_TIMEOUT_S)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) \
+            or not 0.05 <= float(timeout) <= 10:
+        raise ConfigError(f"{resolved}: bridge_timeout_s must be a number 0.05-10")
+
+    auth = data.get("auth") or {}
+    if not isinstance(auth, dict):
+        raise ConfigError(f"{resolved}: auth must be a mapping")
+    password_hash = auth.get("password_hash")
+    if password_hash is not None and (not isinstance(password_hash, str) or not password_hash):
+        raise ConfigError(f"{resolved}: auth.password_hash must be a non-empty string")
+
+    return UIConfig(
+        host=_as_str(data, "host", DEFAULT_HOST, f"{resolved}: "),
+        port=port,
+        bridge_socket=_as_str(data, "bridge_socket", DEFAULT_BRIDGE_SOCKET, f"{resolved}: "),
+        bridge_timeout_s=float(timeout),
+        username=_as_str(auth, "username", DEFAULT_USERNAME, f"{resolved}: auth."),
+        password_hash=password_hash,
+        source=str(resolved),
+    )
+
+
+def write_auth(path: str, *, password: str, username: Optional[str] = None) -> None:
+    """Store a new password (hashed) and optionally a new username.
+
+    Only the ``auth`` section changes; other keys are kept. The file is
+    replaced atomically and keeps its owner, group and mode when it already
+    exists (new files get 0640). The plain password is never written.
+    The running server reads the config once at start, so a restart is
+    needed to apply the change.
+    """
+    from .auth import hash_password  # local import: keeps config import-light
+
+    target = Path(path)
+    data: dict[str, Any] = _read_mapping(target) if target.exists() else {}
+    auth = data.get("auth")
+    if not isinstance(auth, dict):
+        auth = {}
+    auth["password_hash"] = hash_password(password)
+    if username is not None:
+        if not username.strip():
+            raise ConfigError("username must not be empty")
+        auth["username"] = username
+    data["auth"] = auth
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".ui.yaml.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if target.exists():
+            st = target.stat()
+            os.chmod(tmp, st.st_mode & 0o7777)
+            try:
+                os.chown(tmp, st.st_uid, st.st_gid)
+            except PermissionError:
+                pass  # not root: the new file keeps our owner
+        else:
+            os.chmod(tmp, 0o640)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

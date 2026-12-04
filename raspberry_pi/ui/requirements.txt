@@ -1,0 +1,14 @@
+# Tankie Pi UI — pinned dependencies (issue #197).
+#
+# Exact pins: the UI runs on the Pi from /usr/local/lib/tankie/ui-venv, and
+# setup-ui.sh installs this file as is. The test lines at the bottom are only
+# needed to run tests/ui/ (FastAPI's TestClient needs httpx).
+fastapi==0.165.1
+uvicorn==0.55.0
+# WebSocket protocol support for uvicorn (pure Python; without it /ws/* returns 404).
+websockets==17.4
+PyYAML==6.0.4
+
+# tests only
+pytest==9.2.0
+httpx==0.29.0

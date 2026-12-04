@@ -1,0 +1,21 @@
+# ---------------------------------------------------------------------------
+# Tankie Pi UI configuration (issue #197).
+#
+# Installed to /etc/tankie/ui.yaml by raspberry_pi/ui/setup-ui.sh, and only
+# if the file is missing. Edits survive re-runs.
+#
+# The login is HTTP Basic, one user. With no auth.password_hash the default
+# login applies (Tankie / Tankie). CHANGE IT:
+#     sudo /usr/local/bin/tankie-ui set-password
+# That writes a hash here. Restart the service afterwards:
+#     sudo systemctl restart tankie-ui
+# ---------------------------------------------------------------------------
+
+host: 0.0.0.0
+port: 8090
+bridge_socket: /run/tankie/bridge.sock
+bridge_timeout_s: 1.0
+
+auth:
+  username: Tankie
+  # password_hash: scrypt$...   # written by `set-password`; omit to use the default

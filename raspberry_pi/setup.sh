@@ -395,6 +395,18 @@ else
   warn "AI brain install failed — re-run: sudo bash ${BRAIN_SETUP}"
 fi
 
+# --- 8e. Pi UI (issue #197) -------------------------------------------------
+# The FastAPI control/config page (tankie-ui.service) with its own venv,
+# /etc/tankie/ui.yaml (installed only if absent) and the tankie-ui CLI.
+# Non-fatal: a failure here warns and the rest of the Pi setup continues.
+UI_SETUP="${SCRIPT_DIR}/ui/setup-ui.sh"
+if [ -f "${UI_SETUP}" ]; then
+  log "Installing the Pi UI (issue #197) …"
+  bash "${UI_SETUP}" || warn "Pi UI install failed (non-fatal) — re-run: sudo bash ${UI_SETUP}; check: journalctl -u tankie-ui -n 50"
+else
+  warn "Pi UI installer not found: ${UI_SETUP} — skipping the UI"
+fi
+
 # --- 9. verify -------------------------------------------------------------
 log "Verifying installation..."
 "${BIN}" --version | head -1

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# Tankie Pi UI — idempotent installer (issue #197)
+#
+# Installs the UI system-wide, like the serial bridge (setup-serial.sh):
+#   * venv    -> /usr/local/lib/tankie/ui-venv (PEP 668: no system pip)
+#   * package -> /usr/local/lib/tankie/ui      (tar copy, no __pycache__)
+#   * config  -> /etc/tankie/ui.yaml           (installed only if absent)
+#   * CLI     -> /usr/local/bin/tankie-ui      (set-password, serve)
+#   * systemd unit tankie-ui.service (enable + restart)
+#
+# Safe to re-run. Credentials in the config are never overwritten; change the
+# password with `tankie-ui set-password`.
+#
+# Usage (as root, e.g. from the repo checkout):
+#   sudo bash raspberry_pi/ui/setup-ui.sh
+#
+# setup.sh calls this step non-fatally: a failure here does not stop the rest
+# of the Pi setup.
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PI_SRC_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"   # raspberry_pi/
+
+RUN_USER="${TANKIE_USER:-pi}"
+UI_LIB_DIR="/usr/local/lib/tankie"
+UI_PKG_DIR="${UI_LIB_DIR}/ui"
+UI_VENV="${UI_LIB_DIR}/ui-venv"
+UI_CLI="/usr/local/bin/tankie-ui"
+UI_CONF="/etc/tankie/ui.yaml"
+UI_CONF_SRC="${PI_SRC_DIR}/conf/ui.yaml"
+UI_UNIT_SRC="${SCRIPT_DIR}/tankie-ui.service"
+UI_UNIT="/etc/systemd/system/tankie-ui.service"
+UI_SERVICE="tankie-ui.service"
+
+log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "run as root (sudo bash ${0##*/})"
+[ -f "${UI_UNIT_SRC}" ] || die "unit not found: ${UI_UNIT_SRC}"
+[ -f "${UI_CONF_SRC}" ] || die "config template not found: ${UI_CONF_SRC}"
+[ -f "${PI_SRC_DIR}/ui/__main__.py" ] || die "UI package not found in ${PI_SRC_DIR}/ui"
+
+# --- 1. Python venv (python3-venv is needed on Bookworm) --------------------
+log "preparing the UI virtualenv ${UI_VENV} …"
+if [ ! -x "${UI_VENV}/bin/python" ]; then
+  if ! python3 -m venv "${UI_VENV}" 2>/dev/null; then
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update || warn "apt-get update failed"
+      apt-get install -y --no-install-recommends python3-venv || warn "could not install python3-venv"
+    fi
+    python3 -m venv "${UI_VENV}" || die "could not create ${UI_VENV}"
+  fi
+fi
+log "installing pinned UI requirements into the venv …"
+"${UI_VENV}/bin/pip" install --quiet --disable-pip-version-check \
+  -r "${PI_SRC_DIR}/ui/requirements.txt" \
+  || die "pip install of ui/requirements.txt failed"
+
+# --- 2. package copy -------------------------------------------------------
+# Full replace of the package dir, so files removed from the repo go away too.
+# The installer files stay in the checkout.
+log "installing the UI package to ${UI_PKG_DIR} …"
+mkdir -p "${UI_LIB_DIR}"
+rm -rf "${UI_PKG_DIR}"
+tar -C "${PI_SRC_DIR}" \
+  --exclude='__pycache__' --exclude='*.pyc' --exclude='.pytest_cache' \
+  --exclude='setup-ui.sh' --exclude='tankie-ui.service' \
+  -cf - ui | tar -C "${UI_LIB_DIR}" -xf -
+
+# --- 3. config (install only if absent) ------------------------------------
+mkdir -p "$(dirname "${UI_CONF}")"
+if [ ! -f "${UI_CONF}" ]; then
+  install -m 0640 -o root -g "${RUN_USER}" "${UI_CONF_SRC}" "${UI_CONF}"
+  log "config installed to ${UI_CONF} (default login until you run: tankie-ui set-password)"
+else
+  log "config already present at ${UI_CONF} (left untouched)"
+fi
+
+# --- 4. CLI wrapper --------------------------------------------------------
+cat > "${UI_CLI}" <<CLI
+#!/bin/sh
+# Tankie UI CLI (issue #197): tankie-ui set-password | serve
+cd "${UI_LIB_DIR}" && exec "${UI_VENV}/bin/python" -m ui "\$@"
+CLI
+chmod 0755 "${UI_CLI}"
+log "CLI -> ${UI_CLI}"
+
+# --- 5. systemd unit -------------------------------------------------------
+log "installing systemd unit ${UI_SERVICE} …"
+install -m 0644 "${UI_UNIT_SRC}" "${UI_UNIT}"
+systemctl daemon-reload
+systemctl enable "${UI_SERVICE}" >/dev/null 2>&1 || warn "could not enable ${UI_SERVICE}"
+log "starting ${UI_SERVICE} …"
+systemctl restart "${UI_SERVICE}" || warn "service failed to start (check: journalctl -u tankie-ui -n 50)"
+
+log "done. Useful commands:"
+log "  systemctl status tankie-ui"
+log "  journalctl -u tankie-ui -f"
+log "  sudo tankie-ui set-password     # change the login (then restart the service)"

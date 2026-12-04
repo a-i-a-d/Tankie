@@ -28,6 +28,10 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `brain/setup-brain.sh` | Idempotent installer for the brain service (issue #191), called by `setup.sh`: venv + deps, package copy, config (kept unless `--reset-config`), unit. See [AI brain service](#ai-brain-service-issue-191). |
 | `brain/tankie-brain.service` | systemd unit that runs `python3 -m brain` (`Restart=always`, user `pi`, after the serial bridge). |
 | `tests/brain/` | The brain test suite (issue #75, T4): 81 offline tests covering the schemas, the LocalAI client (mocked), and the frame grabber (fake source). Guarded by the `brain-tests` CI job. Run locally: `pip install -r raspberry_pi/brain/requirements.txt && bash tests/run_brain_tests.sh`. |
+| `ui/` | The Pi UI package (issue #197): a FastAPI app behind HTTP Basic auth. Skeleton only: a Control and a Config tab (placeholders), `GET /api/state` (bridge state), and `/ws/ping`. Installed by `ui/setup-ui.sh`; see the Pi UI section below. |
+| `ui/setup-ui.sh` | Idempotent installer for the UI: its own venv, the package copy, `/etc/tankie/ui.yaml` (only if absent), the `tankie-ui` CLI and `tankie-ui.service`. Called by `setup.sh` as a non-fatal step. |
+| `ui/tankie-ui.service` | systemd unit for the UI (user `pi`, `Restart=always`, after `tankie-serial`). |
+| `conf/ui.yaml` | Template for `/etc/tankie/ui.yaml` (UI host, port, bridge socket, login username). |
 | `mediamtx.service` | systemd unit that runs `mediamtx` (as root) and keeps it alive (WorkingDirectory `/usr/local/mediamtx`, config `/etc/tankie/mediamtx.yml`).|
 | `wlan0-watchdog.service` | One-shot recovery unit: if `wlan0` is missing, reloads the `brcmfmac` driver (unloads `brcmfmac_wcc` first, then `brcmfmac`, then reloads; fallback: restarts NetworkManager; last resort: reboots after 3 consecutive failed ticks). |
 | `wlan0-watchdog.sh` | The actual check/recovery logic (health check, driver reload, NetworkManager fallback), installed to `/usr/local/bin/wlan0-watchdog.sh` and called by the service. |
@@ -118,6 +122,53 @@ sudo systemctl disable --now tankie-brain   # keep it from starting at boot
 
 To run the brain CLI (`brain_cli`) against the installed config, export
 `TANKIE_BRAIN_CONFIG=/etc/tankie/brain.yaml` first.
+
+## Pi UI (control and config page)
+
+The Pi UI is a small FastAPI app (`ui/`, served by uvicorn) that will hold the
+human control page. This step is the skeleton: the login, the two tabs, and a
+bridge-state readout. The control tab (#198) and the config tab (#199) come later.
+
+| Item | Value |
+|------|-------|
+| URL | `http://<pi>:8090/` (any interface, `host: 0.0.0.0`) |
+| Port | `8090` (set `port:` in `/etc/tankie/ui.yaml`). 8080 is avoided: it is the LocalAI default in this repo |
+| Login | HTTP Basic, one user. Default **`Tankie` / `Tankie`**. **Change it on the first use.** |
+| Other endpoints | `GET /api/state` (bridge state, `503` JSON when the bridge is down), `WS /ws/ping` |
+| Service | `tankie-ui.service` (user `pi`, `Restart=always`, after `tankie-serial`) |
+| Config | `/etc/tankie/ui.yaml` (installed only if absent; re-runs never overwrite it) |
+| Venv / code | `/usr/local/lib/tankie/ui-venv` and `/usr/local/lib/tankie/ui` |
+
+Everything is behind the login: pages, static files, the API, and WebSockets.
+There is no HTTPS, session, or role support (decision D19). Run the UI over a
+trusted network only. The login is HTTP Basic, which sends the password with
+each request, so do not expose port 8090 to the internet.
+
+**Change the password** (stored as a salted scrypt hash, never in plain text):
+
+```bash
+sudo tankie-ui set-password                 # prompts twice
+sudo tankie-ui set-password --username robot   # also changes the username
+printf '%s\n' 'my-new-password' | sudo tankie-ui set-password --password-stdin
+sudo systemctl restart tankie-ui            # the running server reads the config at start
+```
+
+A password must be 8 to 256 characters. `tankie-ui set-password` rewrites
+`/etc/tankie/ui.yaml`. It keeps the file's owner and mode, but YAML comments
+are not kept.
+
+**Install, start, stop, logs:**
+
+```bash
+sudo bash raspberry_pi/ui/setup-ui.sh      # idempotent; setup.sh runs it too
+systemctl status tankie-ui
+sudo systemctl restart tankie-ui
+sudo systemctl stop tankie-ui              # the tank is not affected: the bridge stays up
+journalctl -u tankie-ui -f
+```
+
+**Run from a checkout (dev):** `cd raspberry_pi && python3 -m ui --config conf/ui.yaml`
+(needs `pip install -r ui/requirements.txt`). Tests: `bash tests/run_ui_tests.sh`.
 
 ## WiFi watchdog
 
