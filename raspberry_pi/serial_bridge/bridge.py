@@ -132,10 +132,10 @@ DEFAULTS = {
 
     # Autonomous drive profile (issue #31): clamp every `drive` from an AI
     # source (src brain/ai) that arrives on the bridge socket. The ESP cannot
-    # tell AI from manual traffic, so the bridge enforces the limit. The web
-    # UI and tankie-serial --raw bypass the bridge
-    # and are not clamped. Issue #192: human sources (ui/cli) use
-    # human_profile instead, not auto_profile.
+    # tell AI from manual traffic, so the bridge enforces the limit. Only
+    # tankie-serial --raw (direct serial port) bypasses the bridge and is not
+    # clamped; the Pi UI sends src=ui through the bridge. Issue #192: human
+    # sources (ui/cli) use human_profile instead, not auto_profile.
     "auto_profile": {
         "enabled": True,
         "max_speed": 40,
@@ -661,8 +661,8 @@ class Bridge:
     # limit: _dispatch clamps every `drive` that arrives on the bridge socket.
     # Issue #192: the profile depends on the command's source class — AI
     # sources (brain, ai) use auto_profile, human sources (ui, cli) use
-    # human_profile. tankie-serial
-    # --raw (direct serial port) bypass the bridge and are not clamped. The
+    # human_profile. Only tankie-serial --raw (direct serial port) bypasses
+    # the bridge and is not clamped; the Pi UI goes through it (src=ui). The
     # 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees an
     # over-limit value from a socket client.
     def _clamp_drive(self, speed, steer, src_class="ai"):
