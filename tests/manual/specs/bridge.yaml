@@ -114,22 +114,24 @@
 
 - id: S2-08
   layer: bridge
-  title: "set_stream push (issue #51)"
+  title: "protocol version check (issue #200, #144)"
   safety: low
   action: {cmd: state}
   observe:
-    expected: "After bridge start, the ESP state includes a stream_url (the Pi pushed its own endpoint); the web-UI 'Start video stream' button appears."
+    expected: "With matching firmware the bridge state reports proto 2 and proto_ok true (the hello proto was checked). A mismatched ESP shows proto_ok false, and motion is refused with code proto."
     auto:
-      - path: state.last_state.stream_url
-        exists: true
+      - path: state.proto
+        eq: 2
+      - path: state.proto_ok
+        eq: true
 
 - id: S2-09
   layer: bridge
-  title: "self-healing re-arm (issue #57)"
+  title: "no set_stream push (issue #200, proto 2)"
   safety: low
   action: {noop: true}
   observe:
-    expected: "Reboot the ESP: within ~30 s the stream_url is restored with no manual action (the bridge re-arms set_stream)."
+    expected: "The stream push and its re-arm are gone: the bridge never writes set_stream, and the ESP state has no stream_url. The Pi UI reaches the video through mediamtx directly."
 
 - id: S2-10
   layer: bridge

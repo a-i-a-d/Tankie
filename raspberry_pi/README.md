@@ -22,7 +22,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `conf/` | All Pi config files in one place (issue #48). |
 | `conf/flash.conf` | Shared flash configuration (serial port/baud, OTA URL, AP name/password, filesystem toggle). Sourced by both flash scripts; env overrides win. |
 | `conf/mediamtx.yml` | The mediamtx configuration: two on-demand streams from the one camera (`cam` 1080p30 for humans, `cam_low` 480p15 for the AI). |
-| `conf/serial_bridge.yaml` | Serial-bridge configuration (serial_port, baud, keepalive_ms, ack_timeout_ms, command_timeout_ms, command_timeout_ms_human (500 ms, human drives), control_start (drive/camera `ai`|`human`, default human), maintenance_start (default false; the CLI needs it on), state_file, socket_path, stream_port, stream_path). See `docs/serial-protocol.md`, "Bridge socket: control modes". Auto-discovered by `bridge.py` / `tankie-serial` as: `--config` wins, then the installed `/etc/tankie/serial_bridge.yaml`, then the checkout-relative `conf/` (dev execution). |
+| `conf/serial_bridge.yaml` | Serial-bridge configuration (serial_port, baud, keepalive_ms, ack_timeout_ms, command_timeout_ms, command_timeout_ms_human (500 ms, human drives), control_start (drive/camera `ai`|`human`, default human), maintenance_start (default false; the CLI needs it on), state_file, socket_path). See `docs/serial-protocol.md`, "Bridge socket: control modes". Auto-discovered by `bridge.py` / `tankie-serial` as: `--config` wins, then the installed `/etc/tankie/serial_bridge.yaml`, then the checkout-relative `conf/` (dev execution). |
 | `brain/` | The AI brain package (issue #72, Phase 1 T1): the Pydantic contract every later task speaks in (`schemas.py`), the single-config-source loader (`config.py`), and `requirements.txt`. Phase 1 is scaffolding only — the reflex/deliberation loops land in Phase 2 (issue #69). |
 | `conf/brain.yaml` | The brain's single config source (LocalAI URL/key, models, loop rates, camera, bridge, data log, `auto_profile`, timeouts). Installed to `/etc/tankie/brain.yaml` by `brain/setup-brain.sh`. Precedence: env var > this file > built-in defaults (`brain/config.py`). |
 | `brain/setup-brain.sh` | Idempotent installer for the brain service (issue #191), called by `setup.sh`: venv + deps, package copy, config (kept unless `--reset-config`), unit. See [AI brain service](#ai-brain-service-issue-191). |
@@ -338,12 +338,13 @@ Full history and diagnosis: [#21](https://github.com/a-i-a-d/Tankie/issues/21).
 - The ESP8266 has no control UI or video URL any more (#200): the human
   control page moves to the Pi UI on port 8090 (control tab in #198). The old ESP web UI is kept in
   [greygoo/Tankie-RC](https://github.com/greygoo/Tankie-RC).
-- The stream push (issue [#51](https://github.com/a-i-a-d/Tankie/issues/51)
-  `set_stream` from the bridge, and its re-push, issue
-  [#57](https://github.com/a-i-a-d/Tankie/issues/57)) is **to be removed with
-  the bridge part of #200**. The ESP ignores `set_stream` since protocol
-  version 2. The `stream_port` / `stream_path` keys in `conf/serial_bridge.yaml`
-  go with it.
+- The bridge no longer pushes a stream endpoint (`set_stream`, issues
+  [#51](https://github.com/a-i-a-d/Tankie/issues/51) and
+  [#57](https://github.com/a-i-a-d/Tankie/issues/57)). The ESP ignores it since
+  protocol version 2 (#200), and the Pi UI reaches the video through mediamtx.
+- The bridge checks the ESP's protocol version on `hello` (#144, #200). On a
+  mismatch it refuses motion and publishes `proto_ok: false` in its state. See
+  `docs/serial-protocol.md`.
 - Audio (mic/speaker) is a separate concern and is being folded into the Pi
   web app; see [#20](https://github.com/a-i-a-d/Tankie/issues/20) and
   [#21](https://github.com/a-i-a-d/Tankie/issues/21).

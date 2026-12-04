@@ -4,6 +4,11 @@
 # The ESP8266 firmware uses the matching compile-time constants in
 # tankie/config_serial.h (SERIAL_PROTO_BAUD, SERIAL_WATCHDOG_MS).
 # Keep the two in sync when changing baud or watchdog timing.
+#
+# Protocol version (issue #144, #200): the bridge expects proto 2 (EXPECTED_PROTO
+# in bridge.py, not a config key). If the ESP's hello reports another proto, the
+# bridge logs an error, publishes proto_ok: false and refuses motion until the
+# matching firmware is flashed. stop and state still work.
 
 serial_port: /dev/ttyS0
 # NOTE: the control link uses the Pi's native UART0 (GPIO14 TX / GPIO15 RX,
@@ -95,25 +100,6 @@ socket_path: /run/tankie/bridge.sock
 # Log level: DEBUG, INFO, WARNING, ERROR
 log_level: INFO
 
-# Issue #51: the stream endpoint the bridge pushes to the ESP via the
-# set_stream command. The Pi owns the camera + mediamtx, so it is the only
-# component that knows its own (dynamic) IP; it detects it at runtime and
-# sends it here so the ESP web UI can point the video iframe at the correct
-# address (no more hard-coded http://10.42.0.1:8889/cam/).
-#   stream_port - the mediamtx WebRTC port (conf/mediamtx.yml webrtcAddress)
-#   stream_path - the mediamtx path for the human stream (conf/mediamtx.yml)
-#
-# Self-healing re-arm (issue #57): the ESP keeps this endpoint only in RAM, so
-# after an ESP reboot it has none. The bridge tracks whether the ESP currently
-# holds a stream_url (from the ESP's own state broadcasts) and, on its 30 s
-# stream tick, force-pushes set_stream once whenever the Pi has a LAN IP but
-# the ESP reports no stream_url. Once the ESP confirms the URL the push stops,
-# so this never spams. This restores the "Start video stream" button within
-# ~30 s of an ESP reboot even if the hello handshake is missed (e.g. when boot
-# noise and the hello land on the same serial line).
-stream_port: 8889
-stream_path: /cam/
-
 # ---------------------------------------------------------------------------
 # Autonomous drive profile (issue #31)
 #
@@ -124,8 +110,8 @@ stream_path: /cam/
 #   AI sources    (src brain, ai)  -> auto_profile   (the brain, ai_control.py)
 #   human sources (src ui, cli)    -> human_profile  (Pi UI backend, tankie-serial.py
 #                                                     socket mode, manual-test layer)
-# A missing or unknown src counts as cli (human). The web UI (direct ESP
-# WebSocket) and tankie-serial.py --raw bypass the bridge and are not clamped.
+# A missing or unknown src counts as cli (human). tankie-serial.py --raw
+# bypasses the bridge and is not clamped.
 #
 # The 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees
 # an over-limit value from a socket client.

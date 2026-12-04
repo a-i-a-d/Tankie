@@ -8,8 +8,8 @@
 #   Bug: after any `drive` command, including `drive 0 0` (which the brain
 #   sends every idle tick), _active_drive was {speed:0, steer:0}. That is
 #   truthy, so _writer_loop re-sent `drive 0 0` every keepalive tick forever.
-#   On the ESP every such line calls tank.setSpeed(0), overriding the web-UI
-#   joystick.
+#   On the ESP every such line calls tank.setSpeed(0), overriding the
+#   joystick's drive.
 #
 #   Fix: a zero drive is still sent once, but it clears _active_drive so the
 #   keep-alive stops; a non-zero drive keeps its keep-alive.

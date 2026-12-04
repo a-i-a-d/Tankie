@@ -85,8 +85,7 @@ No network endpoints are hard-coded in the AI code.
   | `TANKIE_VIDEO_URL` | `video_url` | `rtsp://tankie_pi.local:8554/cam_low` | camera stream for OpenCV (fallbacks in the script) |
 
 - **`raspberry_pi/serial_bridge/`** (Pi bridge) — `TANKIE_BRIDGE_SOCK` /
-  `TANKIE_STATE_FILE` (see [serial-protocol.md](serial-protocol.md)). Its
-  stream push (issue #51) is to be removed with the bridge part of #200.
+  `TANKIE_STATE_FILE` (see [serial-protocol.md](serial-protocol.md)).
 - **`tankie/data/`** (ESP LittleFS) — only a static pointer page and the Wi-Fi
   portal form. The control UI is on the Pi (`http://<pi>:8090/`, #197/#198).
 

@@ -21,9 +21,6 @@ Protocol (NDJSON, one object per line, 921600 8N1):
                {"cmd":"center"}                      (issue #31)
                {"cmd":"sweep","axis":"pan","from":0,"to":180,"steps":20}
                {"cmd":"stop"}
-               {"cmd":"set_stream","ip":"192.168.1.42","port":8889,"path":"/cam/"}
-                (issue #51: the Pi pushes its own stream endpoint so the ESP
-                 web UI can point the video iframe at the correct IP)
                {"cmd":"set_wifi","ssid":"tankie-lan","pass":"hunter2"}
                {"cmd":"set_wifi","ssid":"tankie-lan","pass":"hunter2","ip":"192.168.178.126","gateway":"192.168.178.1"}
                {"cmd":"set_wifi","reset":true}
@@ -43,7 +40,11 @@ Client side (Unix socket, one JSON object per line; issue #193):
   It comes from ui, or from cli while maintenance is on.
   A rejected command replies {"ok":false,"error":"...","code":"mode"} and
   writes nothing to the ESP. See docs/serial-protocol.md.
-  ESP → Pi:   {"type":"hello","proto":1,"fw":"v0.1-serial"}
+  Protocol version (issue #144, #200): the ESP's hello must report
+  EXPECTED_PROTO. On a mismatch (or a missing proto) the bridge logs an error,
+  publishes proto_ok:false and refuses motion (code "proto"); stop and state
+  still work. See docs/serial-protocol.md.
+  ESP → Pi:   {"type":"hello","proto":2,"fw":"v0.1-serial"}
                {"type":"ack","seq":1}
                {"type":"error","seq":2,"code":"range","field":"speed"}
                 (issue #106: the bridge waits (bounded, ack_timeout_ms) for
@@ -118,15 +119,11 @@ DEFAULTS = {
     "state_file": "/var/lib/tankie/state.json",
     "socket_path": "/run/tankie/bridge.sock",
     "log_level": "INFO",
-    # Issue #51: the stream endpoint the bridge pushes to the ESP via
-    # set_stream (the Pi owns the camera + mediamtx, so it knows its own IP).
-    "stream_port": 8889,
-    "stream_path": "/cam/",
 
     # Autonomous drive profile (issue #31): clamp every `drive` from an AI
     # source (src brain/ai) that arrives on the bridge socket. The ESP cannot
     # tell AI from manual traffic, so the bridge enforces the limit. The web
-    # UI (direct ESP WebSocket) and tankie-serial.py --raw bypass the bridge
+    # UI and tankie-serial.py --raw bypass the bridge
     # and are not clamped. Issue #192: human sources (ui/cli) use
     # human_profile instead, not auto_profile.
     "auto_profile": {
@@ -160,6 +157,12 @@ def command_src(cmd):
         src = "cli"
     return src, SRC_CLASS[src]
 
+
+# Issue #144 / #200: the protocol version this bridge speaks. The firmware
+# reports it in hello ("proto"). It is a constant, not a config key: the bridge
+# and firmware ship from one repo, and a config knob could switch the
+# fail-closed check off silently.
+EXPECTED_PROTO = 2
 
 # Issue #193: control modes. drive and camera are each "ai" or "human".
 CONTROL_MODES = ("ai", "human")
@@ -219,29 +222,6 @@ def load_config(path):
     elif path and os.path.exists(path) and not yaml:
         log.warning("pyyaml not installed — using defaults (config file %s ignored)", path)
     return cfg
-
-
-# ---------------------------------------------------------------------------
-# Stream endpoint (issue #51)
-# ---------------------------------------------------------------------------
-def detect_lan_ip():
-    """Return this host's LAN IP (the one reachable from other devices).
-
-    Uses the classic UDP ``connect()`` trick: the socket is never actually
-    sent on, but the kernel picks the egress interface for the destination,
-    and ``getsockname()`` then reports that interface's IP. No new
-    dependencies (no netifaces), works on the Pi's default-route setup.
-    Returns None if no route exists (e.g. no network yet).
-    """
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
-        finally:
-            s.close()
-    except OSError:
-        return None
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +301,8 @@ class StateStore:
             "last_state": None,
             "watchdog_fired": False,
             "command_timeout_fired": False,
+            "proto": None,       # ESP's hello proto (None until a hello arrives)
+            "proto_ok": None,    # True/False after a hello; None before one
             "updated_at": None,
         }
         self._ensure_dir()
@@ -355,7 +337,6 @@ class Bridge:
       _reader_thread  — reads NDJSON lines from the ESP8266
       _writer_thread  — re-sends the active drive command (keep-alive)
       _socket_thread  — accepts CLI commands over the Unix socket
-      _stream_thread  — pushes the stream endpoint to the ESP
 
     systemd watchdog (issue #194): _writer_loop sends WATCHDOG=1 at most
     twice per WatchdogSec, and only while the bridge is healthy (see
@@ -397,16 +378,8 @@ class Bridge:
         self._write_lock = threading.Lock() # one NDJSON line on the wire at a time
         self._serial = None
         self._sock = None
-        # Guards the self._serial reference (the stream thread may race stop()).
+        # Guards the self._serial reference (stop() may race the worker threads).
         self._serial_lock = threading.Lock()
-        # Issue #51: the stream endpoint we push to the ESP (set_stream).
-        self._last_stream_ip = None
-        # Issue #57: does the ESP currently hold a stream endpoint? Set from
-        # every `state` broadcast (the ESP only includes `stream_url` in a
-        # state line when it has one). Gates the self-healing re-arm in
-        # _maybe_rearm_stream() so we only force-push while the ESP is
-        # actually missing its streamInfo (e.g. right after its reboot).
-        self._esp_has_stream = False
         # Issue #193: control modes. _control["drive"] is guarded by
         # _active_drive_lock (the drive check, the _active_drive update and the
         # drive send form one critical section with a mode switch). _control
@@ -414,6 +387,13 @@ class Bridge:
         # _active_drive_lock -> _mode_lock -> _ack_lock/_serial_lock/_write_lock.
         self._mode_lock = threading.Lock()
         self._control, self._maintenance = parse_control_start(cfg)
+        # Issue #144 / #200: protocol check, set by the reader thread on hello.
+        # _proto_ok is None until a hello arrives (unknown: motion is not
+        # blocked, see _proto_denial_locked), True when the proto matches, and
+        # False on a mismatch or a missing proto (motion refused). Guarded by
+        # _mode_lock.
+        self._proto = None
+        self._proto_ok = None
         # Time of the last "rejected" info log (rate limit, see _reject).
         self._last_reject_log = float("-inf")
 
@@ -432,7 +412,6 @@ class Bridge:
         self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self._writer_thread = threading.Thread(target=self._writer_loop, daemon=True)
         self._socket_thread = threading.Thread(target=self._socket_loop, daemon=True)
-        self._stream_thread = threading.Thread(target=self._stream_loop, daemon=True)
         # Issue #194: serial is open and the socket is listening (bound in
         # _create_socket). READY=1 goes out before the worker threads start,
         # so the writer loop's first WATCHDOG=1 can never precede it.
@@ -440,7 +419,6 @@ class Bridge:
         self._reader_thread.start()
         self._writer_thread.start()
         self._socket_thread.start()
-        self._stream_thread.start()
         log.info("bridge started")
 
     def stop(self):
@@ -519,16 +497,32 @@ class Bridge:
             msg += " (maintenance mode is off)"
         return self._reject(msg)
 
-    def _reject(self, msg):
+    def _proto_denial_locked(self, what):
+        """Return the code=proto rejection if the ESP's proto is known to differ
+        from EXPECTED_PROTO, else None (issue #144, #200). Caller holds _mode_lock.
+
+        Fail closed: after a mismatch or a missing proto, every motion command
+        is refused. Before the first hello (_proto_ok is None) motion is allowed,
+        because an ESP that booted before the bridge does not resend hello.
+        """
+        if self._proto_ok is not False:
+            return None
+        return self._reject(
+            "%s refused: ESP firmware proto=%s, bridge expects proto=%d "
+            "(flash matching firmware)" % (what, self._proto, EXPECTED_PROTO),
+            code="proto")
+
+    def _reject(self, msg, code="mode"):
         """Build the reply for a rejected command (issue #193). Logged at info
-        but at most once a second: the brain may retry at 10 Hz."""
+        but at most once a second: the brain may retry at 10 Hz. code is
+        "mode" (control modes) or "proto" (protocol mismatch, issue #200)."""
         now = time.monotonic()
         if now - self._last_reject_log >= 1.0:
             self._last_reject_log = now
             log.info("rejected: %s", msg)
         else:
             log.debug("rejected: %s", msg)
-        return {"ok": False, "error": msg, "code": "mode"}
+        return {"ok": False, "error": msg, "code": code}
 
     def _publish_control(self):
         """Write control + maintenance to the state store; return the control dict.
@@ -574,7 +568,7 @@ class Bridge:
     # limit: _dispatch clamps every `drive` that arrives on the bridge socket.
     # Issue #192: the profile depends on the command's source class — AI
     # sources (brain, ai) use auto_profile, human sources (ui, cli) use
-    # human_profile. The web UI (direct ESP WebSocket) and tankie-serial.py
+    # human_profile. tankie-serial.py
     # --raw (direct serial port) bypass the bridge and are not clamped. The
     # 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees an
     # over-limit value from a socket client.
@@ -623,8 +617,8 @@ class Bridge:
         so a single "line" (bytes up to the first newline) can look like
         b"\x00\xff...garbage...{\\"type\\":\\"hello\\",...}" — the hello and the
         garbage share one line (issue #57). The old startswith("{") gate
-        dropped those, which silently lost the hello handshake and left the
-        ESP without its stream endpoint after every reboot.
+        dropped those, which silently lost the hello handshake (and with it
+        the proto check) after every reboot.
 
         Scan for "{" and try json.loads on the remainder; on a parse error
         (e.g. a stray brace inside the garbage broke the span) fall through
@@ -656,7 +650,7 @@ class Bridge:
             # real message (e.g. the hello handshake) can share one line.
             # Extract the first parseable JSON object instead of requiring
             # the line to start with "{" (which dropped the hello, and with
-            # it the set_stream re-arm, after every ESP reboot).
+            # it the proto check, after every ESP reboot).
             if not line:
                 continue
             log.debug("rx: %r", line)
@@ -796,25 +790,6 @@ class Bridge:
         if sd_notify("WATCHDOG=1"):
             self._last_wd_ping = now
 
-    # -- stream thread (issue #51) -------------------------------------------
-
-    def _stream_loop(self):
-        """Detect our own LAN IP and push it to the ESP via set_stream.
-
-        Runs on startup (after the hello handshake) and re-checks every 30 s
-        so an IP change (DHCP renew, AP <-> STA switch) is picked up without
-        a restart. The push is cheap: one short NDJSON line.
-        """
-        # Give the ESP a moment to boot + emit its hello before we talk.
-        time.sleep(1.0)
-        while not self._stop.is_set():
-            self._push_stream()
-            self._maybe_rearm_stream()
-            for _ in range(30):
-                if self._stop.is_set():
-                    break
-                time.sleep(1)
-
     def _register(self, cmd_name):
         """Allocate a request id and a waiter for one client command (issue #137).
 
@@ -870,83 +845,47 @@ class Bridge:
         self.state.update(last_seq=msg.get("seq", 0))
 
     def _on_hello(self, msg):
-        """Handle the ESP's hello handshake (reader thread).
+        """Handle the ESP's hello handshake (reader thread, issue #144, #200).
 
-        issue #51 (follow-up): re-push set_stream on every hello. The bridge
-        only re-sends when the IP changes, so after an ESP reboot (which loses
-        its in-memory streamInfo) or a bridge restart the ESP would otherwise
-        never learn the stream endpoint again. force=True bypasses the IP
-        dedup so the endpoint is always re-sent.
+        The hello carries the firmware's protocol version. A mismatch, or a
+        missing or non-integer proto, means the firmware and this bridge may
+        disagree on what a command means, so motion is refused until matching
+        firmware is flashed (fail closed; see _proto_denial_locked). The state
+        is published so the Pi UI can show it. A later hello (after an ESP
+        reboot) checks again.
         """
-        log.info("hello: proto=%s fw=%s", msg.get("proto"), msg.get("fw"))
-        self.state.update(link_up=True, watchdog_fired=False)
-        self._last_stream_ip = None
-        # Fresh handshake: we have no knowledge of the ESP's stream state
-        # until its next state broadcast (issue #57).
-        self._esp_has_stream = False
-        self._push_stream(force=True)
-
-    def _push_stream(self, force=False, _rearm=False):
-        """Detect our LAN IP and push it to the ESP via set_stream.
-
-        Normally a no-op while the IP is unchanged (``_last_stream_ip``).
-        ``force=True`` bypasses that guard — used on the ESP's ``hello``
-        handshake so a reconnected ESP always gets the endpoint re-sent, even
-        when the IP is unchanged. (issue #51 follow-up)
-        """
-        ip = detect_lan_ip()
-        if not ip:
-            log.debug("stream: no LAN IP yet (no route?) — skipping set_stream")
-            return
-        if not force and ip == self._last_stream_ip:
-            return
-        port = int(self.cfg.get("stream_port", 8889))
-        path = self.cfg.get("stream_path", "/cam/")
-        try:
-            self._send_line({"cmd": "set_stream", "ip": ip,
-                             "port": port, "path": path})
-            self._last_stream_ip = ip
-            log.info("stream: pushed set_stream ip=%s port=%d path=%s%s",
-                     ip, port, path, " (forced on hello)" if force else (" (re-arm)" if _rearm else ""))
-        except Exception as e:
-            log.warning("stream: set_stream push failed: %s", e)
+        proto = msg.get("proto")
+        known = isinstance(proto, int) and not isinstance(proto, bool)
+        ok = known and proto == EXPECTED_PROTO
+        log.info("hello: proto=%s fw=%s", proto, msg.get("fw"))
+        if not ok:
+            log.error("protocol mismatch: ESP reports proto=%r (fw=%s), bridge expects "
+                      "proto=%d — flash matching firmware; motion is refused until then",
+                      proto, msg.get("fw"), EXPECTED_PROTO)
+        with self._active_drive_lock:
+            with self._mode_lock:
+                self._proto = proto if known else None
+                self._proto_ok = ok
+                self.state.update(link_up=True, watchdog_fired=False,
+                                  proto=self._proto, proto_ok=ok)
+            # A drive that was running before a mismatched hello must not
+            # keep going: clear it and send one stop, under the same lock the
+            # keep-alive uses.
+            if not ok and self._active_drive is not None:
+                self._active_drive = None
+                try:
+                    self._send_line({"cmd": "stop"})
+                except Exception as e:
+                    log.error("stop after proto mismatch failed: %s", e)
 
     def _on_state(self, msg):
-        """Handle a periodic state broadcast from the ESP (reader thread).
-
-        issue #57: the ESP only includes `stream_url` in a state broadcast
-        while it holds one (set_stream was applied). Track that here so the
-        30 s stream tick can tell whether the ESP is missing its endpoint
-        (e.g. right after its reboot) and needs a re-arm.
-        """
-        self._esp_has_stream = "stream_url" in msg
+        """Handle a periodic state broadcast from the ESP (reader thread)."""
         log.debug("state: speed=%s steer=%s pan=%s tilt=%s battery=%s "
-                  "net_mode=%s net_ip=%s stream_url=%s",
+                  "net_mode=%s net_ip=%s",
                   msg.get("speed"), msg.get("steer"),
                   msg.get("pan"), msg.get("tilt"), msg.get("battery"),
-                  msg.get("net_mode"), msg.get("net_ip"),
-                  msg.get("stream_url"))
+                  msg.get("net_mode"), msg.get("net_ip"))
         self.state.update(last_state=msg)
-
-    def _maybe_rearm_stream(self):
-        """Self-healing stream re-arm (issue #57).
-
-        The ESP keeps its stream endpoint only in RAM: after an ESP reboot
-        (brown-out, watchdog, power cycle) it has none, and the only
-        re-arm path was the hello handshake — which can be lost when boot
-        noise and the hello land on the same serial line. So: if we have a
-        LAN IP to offer (we have pushed before) but the ESP's latest state
-        broadcast carries no stream_url, force-push set_stream once. The
-        `_esp_has_stream` flag (set by the ESP's own state feedback) gates
-        the push, so once the ESP confirms the URL we stop — no spam.
-        """
-        if self._esp_has_stream:
-            return
-        ip = detect_lan_ip()
-        if not ip:
-            return
-        log.info("stream: ESP reports no stream_url — re-arming set_stream")
-        self._push_stream(force=True, _rearm=True)
 
     # -- socket thread (CLI interface) ---------------------------------------
 
@@ -1014,6 +953,8 @@ class Bridge:
         with self._cmd_waiter(cmd_name) as (cid, waiter):
             with self._mode_lock:
                 denial = self._mode_denial_locked("camera", src, cmd_name)
+                if denial is None:
+                    denial = self._proto_denial_locked(cmd_name)
                 if denial is not None:
                     return denial
                 self.state.update(last_command=last_command)
@@ -1150,6 +1091,11 @@ class Bridge:
                     # (which takes _active_drive_lock) cannot land in between.
                     with self._mode_lock:
                         denial = self._mode_denial_locked("drive", src, "drive")
+                        # Issue #200: a zero drive is a stop and always goes
+                        # through; only a motion drive is refused on a proto
+                        # mismatch.
+                        if denial is None and (speed or steer):
+                            denial = self._proto_denial_locked("drive")
                     if denial is not None:
                         return denial
                     if speed == 0 and steer == 0:
