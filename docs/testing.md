@@ -127,6 +127,12 @@ any failure.
 - `pi-install-check` / `platformio-build` — the Pi installer and a
   PlatformIO firmware build.
 
+## Full setup checklist (manual)
+
+Hardware-only checks have no CI job. For a setup from scratch, run the
+[full setup checklist](../tests/manual/full_setup_checklist.md) in order. It is
+the recommended first run after a fresh install.
+
 ## Not covered (intentionally)
 
 The network stack itself (the shims in [tests/shims/](../tests/shims/) are
@@ -140,4 +146,5 @@ is covered by `tests/test_serialproto.cpp`.
 - [Serial control protocol](serial-protocol.md) — the contract the harnesses assert
 - [AI control](ai-control.md) — the AI client under test
 - [Brain tests (sub-README)](../tests/brain/README.md) · [Manual tests (sub-README)](../tests/manual/README.md)
+- [Full setup checklist (manual)](../tests/manual/full_setup_checklist.md)
 - [Tankie (home)](../README.md)
