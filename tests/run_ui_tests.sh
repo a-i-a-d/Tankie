@@ -12,7 +12,7 @@
 # and temp config files. No Pi, no bridge, no network.
 #
 # Prerequisite: a venv (or the system Python) with the UI deps installed:
-#   pip install -r raspberry_pi/ui/requirements.txt
+#   pip install -r raspberry_pi/ui/requirements-test.txt
 #
 # `--strict-markers` fails on any @pytest.mark.* that is not registered.
 set -euo pipefail

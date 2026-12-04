@@ -125,3 +125,45 @@ def test_write_auth_keeps_existing_file_mode(tmp_path):
     os.chmod(path, 0o600)
     write_auth(str(path), password="mode-keep-pass")
     assert (path.stat().st_mode & 0o777) == 0o600
+
+
+# --- username and password validation (issue #197) --------------------------
+
+@pytest.mark.parametrize("bad", ["ro:bot", "bad\nname", "bad\tname", "x\x7f", "   ", "a" * 65])
+def test_write_auth_rejects_bad_username_and_writes_nothing(tmp_path, bad):
+    path = tmp_path / "ui.yaml"
+    with pytest.raises(ValueError):
+        write_auth(str(path), password="valid-pass-1", username=bad)
+    assert not path.exists()
+
+
+def test_write_auth_accepts_64_char_username(tmp_path):
+    path = tmp_path / "ui.yaml"
+    write_auth(str(path), password="valid-pass-1", username="u" * 64)
+    assert load_config(str(path)).username == "u" * 64
+
+
+def test_write_auth_rejects_short_password_and_leaves_file(tmp_path):
+    path = tmp_path / "ui.yaml"
+    path.write_text("port: 8090\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="at least 8"):
+        write_auth(str(path), password="short")
+    assert path.read_text(encoding="utf-8") == "port: 8090\n"
+
+
+def test_load_config_rejects_stored_username_with_colon(tmp_path):
+    from ui.config import ConfigError
+
+    path = tmp_path / "ui.yaml"
+    path.write_text(yaml.safe_dump({"auth": {"username": "ro:bot"}}), encoding="utf-8")
+    with pytest.raises(ConfigError, match="':'"):
+        load_config(str(path))
+
+
+def test_set_password_cli_shows_username_error(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "ui.yaml"
+    monkeypatch.setattr("sys.stdin", io.StringIO("cli-secret-99\n"))
+    rc = ui_main.main(["--config", str(path), "set-password", "--password-stdin", "--username", "a:b"])
+    assert rc == 2
+    assert not path.exists()
+    assert "':'" in capsys.readouterr().err

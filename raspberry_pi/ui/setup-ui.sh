@@ -83,7 +83,11 @@ fi
 cat > "${UI_CLI}" <<CLI
 #!/bin/sh
 # Tankie UI CLI (issue #197): tankie-ui set-password | serve
-cd "${UI_LIB_DIR}" && exec "${UI_VENV}/bin/python" -m ui "\$@"
+# No cd: the caller's directory stays the working directory, so a relative
+# --config path works. -P keeps that directory off sys.path, and PYTHONPATH
+# makes the installed package importable.
+export PYTHONPATH="${UI_LIB_DIR}"
+exec "${UI_VENV}/bin/python" -P -m ui "\$@"
 CLI
 chmod 0755 "${UI_CLI}"
 log "CLI -> ${UI_CLI}"

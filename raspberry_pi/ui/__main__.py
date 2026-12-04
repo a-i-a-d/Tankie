@@ -17,7 +17,6 @@ import sys
 from typing import Optional, Sequence
 
 from . import __version__
-from .auth import validate_new_password
 from .config import ConfigError, load_config, resolve_config_path, write_auth
 
 LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -56,8 +55,7 @@ def _read_new_password(from_stdin: bool) -> str:
 def _set_password(args: argparse.Namespace) -> int:
     path = resolve_config_path(args.config)
     password = _read_new_password(args.password_stdin)
-    validate_new_password(password)
-    write_auth(path, password=password, username=args.username)
+    write_auth(path, password=password, username=args.username)  # validates both
     print(f"password updated in {path}; restart the UI to apply "
           "(sudo systemctl restart tankie-ui)")
     return 0

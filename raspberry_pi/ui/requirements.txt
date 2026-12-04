@@ -1,14 +1,37 @@
-# Tankie Pi UI — pinned dependencies (issue #197).
+# Tankie Pi UI — runtime dependencies, fully pinned (issue #197).
 #
-# Exact pins: the UI runs on the Pi from /usr/local/lib/tankie/ui-venv, and
-# setup-ui.sh installs this file as is. The test lines at the bottom are only
-# needed to run tests/ui/ (FastAPI's TestClient needs httpx).
+# This is the file setup-ui.sh installs into /usr/local/lib/tankie/ui-venv.
+# Every package in the runtime closure is pinned, including transitive ones
+# (starlette, pydantic, anyio, h11, click, ...), so a re-install on the Pi
+# cannot drift. Test-only packages live in requirements-test.txt.
+#
+# Generated from a working venv (Python 3.13): the direct dependencies
+# fastapi, uvicorn, websockets and PyYAML, and their closure for Python 3.11
+# on Linux (sys_platform linux, no extras), taken from the installed package
+# metadata. Regenerate by installing requirements-test.txt into a fresh venv,
+# then keep only the runtime closure.
+#
+# Wheels are required. The Pi (Raspberry Pi OS Bookworm, Python 3.11, aarch64
+# or armv7l) must install binary wheels only: pydantic-core is Rust, and a
+# source build on the Pi would fail or take hours. Raspberry Pi OS uses
+# piwheels as its extra pip index, and it carries these wheels (for example
+# pydantic_core-2.50.5 and PyYAML-6.0.4 for cp311 linux_armv7l; PyYAML has no
+# armv7 wheel on PyPI, only on piwheels). Checked 2026-12-04 with
+# `pip download --only-binary=:all: --python-version 3.11` for manylinux
+# aarch64 and linux_armv7l, against PyPI plus https://www.piwheels.org/simple.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
 fastapi==0.165.1
-uvicorn==0.55.0
-# WebSocket protocol support for uvicorn (pure Python; without it /ws/* returns 404).
-websockets==17.4
+h11==0.16.0
+idna==3.21
+opentelemetry-api==1.45.3
+pydantic==2.14.4
+pydantic-core==2.50.5
 PyYAML==6.0.4
-
-# tests only
-pytest==9.2.0
-httpx==0.29.0
+starlette==1.10.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+uvicorn==0.55.0
+websockets==17.4

@@ -153,7 +153,9 @@ printf '%s\n' 'my-new-password' | sudo tankie-ui set-password --password-stdin
 sudo systemctl restart tankie-ui            # the running server reads the config at start
 ```
 
-A password must be 8 to 256 characters. `tankie-ui set-password` rewrites
+**Install needs binary wheels.** `setup-ui.sh` installs `ui/requirements.txt` (fully pinned) with pip. On a Pi the default index is piwheels, which has the aarch64 and armv7l wheels for `pydantic-core` (Rust) and `PyYAML`. If the install ever tries to compile something, the index is wrong: check `pip config list` on the Pi.
+
+A password must be 8 to 256 characters. A username must be 1 to 64 characters, with no `:` (Basic auth could never log it in) and no control characters. The CLI takes relative `--config` paths as given. `tankie-ui set-password` rewrites
 `/etc/tankie/ui.yaml`. It keeps the file's owner and mode, but YAML comments
 are not kept.
 
@@ -168,7 +170,7 @@ journalctl -u tankie-ui -f
 ```
 
 **Run from a checkout (dev):** `cd raspberry_pi && python3 -m ui --config conf/ui.yaml`
-(needs `pip install -r ui/requirements.txt`). Tests: `bash tests/run_ui_tests.sh`.
+(needs `pip install -r ui/requirements-test.txt`; on Raspberry Pi OS the default index is piwheels, which provides the binary wheels). Tests: `bash tests/run_ui_tests.sh`.
 
 ## WiFi watchdog
 

@@ -36,6 +36,7 @@ __all__ = [
     "DEFAULT_USERNAME",
     "DEFAULT_PASSWORD",
     "resolve_config_path",
+    "validate_username",
     "load_config",
     "write_auth",
 ]
@@ -50,6 +51,7 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8090
 DEFAULT_BRIDGE_SOCKET = "/run/tankie/bridge.sock"
 DEFAULT_BRIDGE_TIMEOUT_S = 1.0
+_MAX_USERNAME_LEN = 64
 
 
 class ConfigError(ValueError):
@@ -70,6 +72,23 @@ class UIConfig:
     @property
     def uses_default_password(self) -> bool:
         return self.password_hash is None
+
+
+def validate_username(username: str) -> None:
+    """Raise ``ValueError`` if ``username`` cannot be used for Basic auth.
+
+    Basic auth splits ``user:password`` at the first colon, so a colon in the
+    username would make the account impossible to log into. Control characters
+    are refused for the same kind of reason (log lines, headers).
+    """
+    if not username.strip():
+        raise ValueError("username must not be empty")
+    if len(username) > _MAX_USERNAME_LEN:
+        raise ValueError(f"username must be at most {_MAX_USERNAME_LEN} characters")
+    if ":" in username:
+        raise ValueError("username must not contain ':' (Basic auth cannot log it in)")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in username):
+        raise ValueError("username must not contain control characters")
 
 
 def resolve_config_path(explicit: Optional[str] = None) -> str:
@@ -96,6 +115,15 @@ def _as_str(data: dict, key: str, default: str, where: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{where}{key}: must be a non-empty string")
     return value
+
+
+def _checked_username(auth: dict, resolved: Path) -> str:
+    username = _as_str(auth, "username", DEFAULT_USERNAME, f"{resolved}: auth.")
+    try:
+        validate_username(username)
+    except ValueError as exc:
+        raise ConfigError(f"{resolved}: auth.username: {exc}") from exc
+    return username
 
 
 def load_config(path: Optional[str] = None) -> UIConfig:
@@ -126,7 +154,7 @@ def load_config(path: Optional[str] = None) -> UIConfig:
         port=port,
         bridge_socket=_as_str(data, "bridge_socket", DEFAULT_BRIDGE_SOCKET, f"{resolved}: "),
         bridge_timeout_s=float(timeout),
-        username=_as_str(auth, "username", DEFAULT_USERNAME, f"{resolved}: auth."),
+        username=_checked_username(auth, resolved),
         password_hash=password_hash,
         source=str(resolved),
     )
@@ -135,13 +163,21 @@ def load_config(path: Optional[str] = None) -> UIConfig:
 def write_auth(path: str, *, password: str, username: Optional[str] = None) -> None:
     """Store a new password (hashed) and optionally a new username.
 
-    Only the ``auth`` section changes; other keys are kept. The file is
-    replaced atomically and keeps its owner, group and mode when it already
-    exists (new files get 0640). The plain password is never written.
+    Both values are validated before anything is written: a bad username or
+    a password shorter than 8 characters raises ``ValueError`` and leaves the
+    file alone. Only the ``auth`` section changes; other keys are kept. The
+    file is replaced atomically and keeps its owner, group and mode when it
+    already exists (new files get 0640). The plain password is never written.
     The running server reads the config once at start, so a restart is
-    needed to apply the change.
+    needed to apply the change. The in-process verified-credential cache is
+    cleared as well.
     """
-    from .auth import hash_password  # local import: keeps config import-light
+    # Local import: auth imports this module.
+    from .auth import clear_auth_cache, hash_password, validate_new_password
+
+    validate_new_password(password)
+    if username is not None:
+        validate_username(username)
 
     target = Path(path)
     data: dict[str, Any] = _read_mapping(target) if target.exists() else {}
@@ -150,8 +186,6 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
         auth = {}
     auth["password_hash"] = hash_password(password)
     if username is not None:
-        if not username.strip():
-            raise ConfigError("username must not be empty")
         auth["username"] = username
     data["auth"] = auth
 
@@ -179,3 +213,4 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
         except OSError:
             pass
         raise
+    clear_auth_cache()

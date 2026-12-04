@@ -3,6 +3,11 @@
 * Passwords are hashed with ``hashlib.scrypt`` (stdlib only) and a random
   salt. Stored form: ``scrypt$<n>$<r>$<p>$<salt hex>$<hash hex>``.
 * Comparisons use ``hmac.compare_digest`` (constant time).
+* scrypt is slow (tens of ms, several times that on a Pi Zero 2 W), so the
+  middleware caches *successful* verifications: a bounded set of keyed HMACs
+  of the ``Authorization`` header (see :func:`clear_auth_cache`). Failures are
+  never cached. A miss runs scrypt in a worker thread, one at a time, so the
+  event loop keeps serving.
 * :class:`BasicAuthMiddleware` is a pure ASGI middleware, so it covers every
   HTTP route, the static files and every WebSocket, including routes added
   later. A FastAPI route dependency would miss the static mount.
@@ -10,8 +15,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import collections
 import hashlib
 import hmac
 import json
@@ -26,6 +33,7 @@ __all__ = [
     "verify_password",
     "check_credentials",
     "validate_new_password",
+    "clear_auth_cache",
     "BasicAuthMiddleware",
 ]
 
@@ -40,6 +48,11 @@ _SALT_BYTES = 16
 _MIN_PASSWORD_LEN = 8
 _MAX_PASSWORD_LEN = 256
 _MAX_AUTH_HEADER = 1024
+# Successful verifications kept in memory (oldest evicted first).
+_AUTH_CACHE_MAX = 16
+# Pause after a failed password check. It slows brute force; asyncio.sleep,
+# so it never blocks the loop.
+_FAILURE_DELAY_S = 0.2
 
 _REALM_HEADER = b'Basic realm="Tankie"'
 
@@ -131,12 +144,64 @@ def _header(scope: dict, name: bytes) -> Optional[bytes]:
     return None
 
 
+# --- verified-credential cache ----------------------------------------------
+# Keys are HMAC-SHA256(process key, config fingerprint || Authorization value),
+# so the raw header (and the password in it) is never kept in memory, and a
+# different config never matches an old entry. The process key is random per
+# start, so the tags mean nothing outside this process.
+_CACHE_KEY = secrets.token_bytes(32)
+_verified: "collections.OrderedDict[bytes, None]" = collections.OrderedDict()
+
+
+def clear_auth_cache() -> None:
+    """Forget every cached verification. Call after the credentials change."""
+    _verified.clear()
+
+
+def _config_fingerprint(config: UIConfig) -> bytes:
+    stored = config.password_hash if config.password_hash is not None else "<default>"
+    return hashlib.sha256(f"{config.username}\0{stored}".encode("utf-8")).digest()
+
+
+def _cache_tag(config: UIConfig, header_value: bytes) -> bytes:
+    return hmac.new(_CACHE_KEY, _config_fingerprint(config) + header_value, hashlib.sha256).digest()
+
+
+def _remember(tag: bytes) -> None:
+    _verified[tag] = None
+    _verified.move_to_end(tag)
+    while len(_verified) > _AUTH_CACHE_MAX:
+        _verified.popitem(last=False)
+
+
 class BasicAuthMiddleware:
     """Reject any HTTP or WebSocket request without valid Basic credentials."""
 
     def __init__(self, app, config: UIConfig) -> None:
         self.app = app
         self.config = config
+        # One scrypt at a time: bounds memory (~16 MiB per run) on the Pi.
+        self._scrypt_slot = asyncio.Semaphore(1)
+
+    async def _authorized(self, header_value: Optional[bytes]) -> bool:
+        if header_value is None:
+            return False
+        creds = _parse_basic(header_value)
+        if creds is None:
+            return False
+
+        tag = _cache_tag(self.config, header_value)
+        if tag in _verified:
+            _verified.move_to_end(tag)
+            return True
+
+        async with self._scrypt_slot:
+            ok = await asyncio.to_thread(check_credentials, self.config, *creds)
+        if ok:
+            _remember(tag)
+        else:
+            await asyncio.sleep(_FAILURE_DELAY_S)
+        return ok
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
@@ -144,8 +209,7 @@ class BasicAuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        creds = _parse_basic(_header(scope, b"authorization"))
-        if creds is not None and check_credentials(self.config, *creds):
+        if await self._authorized(_header(scope, b"authorization")):
             await self.app(scope, receive, send)
             return
 

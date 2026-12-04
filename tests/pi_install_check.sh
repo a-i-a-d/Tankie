@@ -247,6 +247,19 @@ fi
 [ -f "${UI_PKG}/__main__.py" ] || fail "${UI_PKG}/__main__.py must exist (python3 -m ui)"
 ok "the UI package has __main__.py"
 
+# The Pi installs requirements.txt only: every line pinned with ==, and no
+# test-only package in it. requirements-test.txt must include it.
+UI_REQ=raspberry_pi/ui/requirements.txt
+UI_REQ_TEST=raspberry_pi/ui/requirements-test.txt
+unpinned="$(grep -vE '^[[:space:]]*(#|$)' "${UI_REQ}" | grep -v '==' || true)"
+[ -z "${unpinned}" ] || fail "requirements.txt has unpinned lines: ${unpinned}"
+if grep -qiE '^(pytest|httpx)==' "${UI_REQ}"; then
+  fail "requirements.txt must not contain test-only packages (pytest, httpx)"
+fi
+grep -qE '^-r requirements\.txt' "${UI_REQ_TEST}" \
+  || fail "requirements-test.txt must include requirements.txt (-r requirements.txt)"
+ok "UI requirements: runtime file fully pinned, test file extends it"
+
 # The config is written only when absent: the install must be guarded by a
 # file-existence test on ${UI_CONF}, and never written unconditionally.
 UI_CONF=/etc/tankie/ui.yaml
