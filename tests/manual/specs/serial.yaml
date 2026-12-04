@@ -194,7 +194,7 @@
   safety: med                  # starts a (slow) drive; wheels off the ground
   action: {cmd: drive, speed: 40, steer: 0}
   observe:
-    expected: "Wheels turn slowly (wheels off the ground). The drive is acked. No keep-alive is sent, so within SERIAL_WATCHDOG_MS (1000 ms) the ESP stops the motors and emits {\"type\":\"watchdog\"} (watch the serial console / tankie-serial.py output: the watchdog line is not in this case's reply)."
+    expected: "Wheels turn slowly (wheels off the ground). The drive is acked. No keep-alive is sent, so within SERIAL_WATCHDOG_MS (1000 ms) the ESP stops the motors and emits {\"type\":\"watchdog\"} (watch the serial console / tankie-serial output: the watchdog line is not in this case's reply)."
     auto:
       - path: reply.type
         eq: ack
@@ -207,7 +207,7 @@
   setup:    [{cmd: drive, speed: 40, steer: 0}]
   action: {cmd: stop, settle_s: 2}   # settle > SERIAL_WATCHDOG_MS
   observe:
-    expected: "Tank stops. During the following 2 s NO {\"type\":\"watchdog\"} line appears (a stopped tank must not fire the watchdog). Check the serial console / tankie-serial.py output."
+    expected: "Tank stops. During the following 2 s NO {\"type\":\"watchdog\"} line appears (a stopped tank must not fire the watchdog). Check the serial console / tankie-serial output."
     auto:
       - path: reply.type
         eq: ack

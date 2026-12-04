@@ -8,8 +8,6 @@ are in order, and later steps assume the earlier ones passed.
 
 - Tick each box with `[x]` as you go. If a step fails, fix it before you move on.
 - `Expected` is what you should see. `If it fails` gives the first place to look.
-- Steps marked **(until #199 part 2)** are workarounds for a gap that #199 part 2
-  closes. Do them as written until then.
 - Commands run on the Pi unless a step says otherwise. Run them from the repo
   checkout, the one that contains `raspberry_pi/` and `tests/`.
 - Sections 6 to 8 move the tank. Keep it on a clear surface, and be ready to
@@ -113,7 +111,7 @@ toolchain first (see the prerequisites in
 - [ ] **The helpers are on `PATH`.** The installer installs the ESP helpers and the CLIs.
   ```bash
   command -v tankie-build tankie-flash tankie-flash-ota tankie-flash-ota-test tankie-serial tankie-ui
-  cat /etc/tankie/flash.env
+  sudo cat /etc/tankie/flash.env
   ```
   Expected: six paths under `/usr/local/bin`. `flash.env` has `TANKIE_SKETCH_DIR=<checkout>/tankie`.
   If it fails: re-run `sudo bash setup.sh` from the checkout.
@@ -143,9 +141,9 @@ toolchain first (see the prerequisites in
   ```bash
   stat -c '%a %U:%G %F' /etc/tankie/flash.env
   ```
-  Expected: `644 root:root regular file`.
+  Expected: `600 root:root regular file` (`OTA_PASS` may be in it, so only root reads it).
   If it fails: a flash script prints `warning: ignoring /etc/tankie/flash.env: ...`. Fix it with
-  `sudo chown root:root /etc/tankie/flash.env && sudo chmod 0644 /etc/tankie/flash.env`, or re-run `setup.sh`
+  `sudo chown root:root /etc/tankie/flash.env && sudo chmod 0600 /etc/tankie/flash.env`, or re-run `setup.sh`
   (it removes a symlink, and stops with a message for other odd files).
 
 ## 4. Bridge sanity
@@ -271,6 +269,17 @@ Start with drive and camera in **Human** and maintenance **off**. These are the 
   journalctl -u tankie-ui | grep 'stop sent after the driver was lost'
   ```
   If it fails: check `on_driver_disconnect` in `/etc/tankie/ui.yaml`, and the UI log.
+- [ ] **The status panel shows the brain's live state (#210).** Control tab, with `tankie-brain` running.
+  Expected: **Brain** says `running (updated N s ago)`, and **Pending action** and **Last VLM decision**
+  show the brain's current task and decision (or `–` when there is none yet).
+  Then stop the brain and watch the panel:
+  ```bash
+  sudo systemctl stop tankie-brain
+  ```
+  Expected: within a few seconds **Brain** says `brain not running` (for example `brain not running (state file is old)`).
+  Start it again with `sudo systemctl start tankie-brain`; the panel goes back to `running`.
+  If it fails: check `journalctl -u tankie-brain -n 50`, and that `brain_state_file` in `/etc/tankie/brain.yaml`
+  matches the one the UI reads (`/etc/tankie/ui.yaml`).
 - [ ] **Lost network while driving does not drive the tank away.** Hold the stick forward,
   then turn off the browser's Wi-Fi (for example a phone's Wi-Fi). Wait 5 s, then turn it back on.
   Expected: the tank stops when the heartbeat is lost. After you reconnect it does
@@ -381,6 +390,12 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
   ```
   Expected: the new value is in the file and in the `brain starting` line.
   If it fails: a bad value shows an error next to the field and nothing is written.
+- [ ] **Recording fields (#196).** Config tab → **Brain** → **Human-drive recording (#196)**: the checkbox
+  **Record human driving**, **Sample rate (Hz, 0.01–10)**, **Stop recording at (MB, 1–1000000)** and
+  **Pause while free space is below (MB, 0–1000000)**. Enter `0` for the sample rate, then **Save brain**.
+  Expected: the field shows an error and nothing is saved. Then set a valid value (for example `2`) and save.
+  The status panel's **Recording** line shows `off` while recording is disabled.
+  If it fails: check `record_human_hz` and the other `record_human_*` keys in `/etc/tankie/brain.yaml`.
 - [ ] **A bridge speed limit is clamped.** Config tab → **Bridge** → under **Human drive limits**
   tick **Limit human drive**, set its **Max speed** to `20`, **Save bridge**. The message reads
   `saved; restart tankie-serial to apply (sudo systemctl restart tankie-serial)`. Then:
@@ -393,6 +408,30 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
   The AI limit (`auto_profile`) is checked by manual spec S2-03, which needs drive in AI mode:
   `python3 tests/manual/run_manual.py --suite bridge --filter S2-03`.
   If it fails: the reply has no `clamped` key. Check `human_profile` in `/etc/tankie/serial_bridge.yaml`.
+- [ ] **Wi-Fi from the ESP card (part 2 of #199).** Config tab → **ESP** → **Wi-Fi** shows
+  `Current Wi-Fi: <ssid>, mode <sta|ap>, IP <ip>.` Check the same values on the Pi:
+  ```bash
+  tankie-serial wifi                    # "ok": true, "ssid", "mode", "ip"; no password
+  ```
+  Expected: the card and the CLI agree. The reply has no `pass` key.
+  If it fails: `Current Wi-Fi: unavailable (no wifi reply from ESP …)` means the ESP did not answer in time:
+  check `journalctl -u tankie-serial -n 50` and that the ESP is connected.
+- [ ] **Save a Wi-Fi config from the ESP card.** Enter the **same** SSID and password as now, **Save Wi-Fi
+  and reboot ESP**, then **OK** in the dialog.
+  Expected: the page says `Wi-Fi saved. The ESP reboots now to apply it …`, the password fields clear, and
+  after about 10 s the **Current Wi-Fi** line shows the same ssid again. The tank drives when the ESP is back.
+  If it fails: a field error (for example `must be empty or 8-63 bytes`) means nothing was sent. A `[range]`
+  or `[overflow]` tag means the ESP refused the value. A `[timeout]` tag means no ack: run `tankie-serial wifi`
+  to see whether the config was stored. A wrong config makes the ESP start its setup AP `tankie-esp`:
+  set Wi-Fi again from this card (the serial link still works).
+- [ ] **Reset Wi-Fi from the ESP card (then set it again).** **Reset Wi-Fi**, then **OK**.
+  Expected: `Wi-Fi reset. The ESP reboots now …`. After the reboot the ESP has no Wi-Fi and starts its
+  setup AP `tankie-esp`. Set Wi-Fi again from the card (or with `tankie-serial wifi --ssid <name> --pass-stdin`)
+  and check that **Current Wi-Fi** shows the network again.
+  If it fails: check `journalctl -u tankie-serial -n 50`.
+- [ ] **The ESP card refuses bad input.** Enter an SSID with a tab, or a 5-character password, then save.
+  Expected: a field error, and no request reaches the ESP (the bridge log shows no `set_wifi`).
+  If it fails: this is a bug in the UI validation; check the browser's network tab.
 - [ ] **The human command timeout is range-checked.** Config tab → **Bridge** → **Human command timeout (ms, 400–2000)**:
   enter `100`, then **Save bridge**.
   Expected: the field shows an error, and nothing is saved (`/etc/tankie/serial_bridge.yaml` is unchanged).
@@ -412,17 +451,28 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
   Rules: the user is 1 to 32 printable ASCII characters with no `:`. The password is 4 to 64
   printable ASCII characters. The password is never a command-line argument.
   If it fails: `"code": "mode"` means maintenance is off. A reply with an error means one of the rules above is broken.
+- [ ] **Set the OTA login from the ESP card.** Config tab → **ESP** → **OTA password (for flash_ota.sh)**:
+  the user, the new password, and the password again. **Save OTA login**.
+  Expected: `OTA login saved on the ESP. Update OTA_USER and OTA_PASS …`, and the password fields clear.
+  Then run `tankie-serial ota-auth` only if you did not use the card. The login applies at once.
+  If it fails: a field error names the rule (no `:` in the user, printable ASCII only, password 4–64).
+  A `[mode]` tag means the bridge refused the request (the UI is not allowed for this source).
 - [ ] **Set the new login for the flash scripts.** `flash_ota.sh` takes the login from one of these:
   - `OTA_USER` and `OTA_PASS` in `raspberry_pi/conf/flash.conf`, in your checkout. Do not commit this file.
   - Or, for one run, in the environment: `OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
     This keeps the password out of any file.
 
-  Using `/etc/tankie/flash.env` also works, but the file is readable by every user (see the known limits).
-  If you use it, keep it root-owned and not group- or world-writable (section 3), and edit it with `sudo`.
-  Expected: the flash script uses the new values. The `warning: ignoring` line does not appear.
+  Using `/etc/tankie/flash.env` also works. `setup.sh` writes it `root:root` mode `0600`, so only root can read
+  it. Check it, then edit it with `sudo`:
+  ```bash
+  stat -c '%a %U:%G' /etc/tankie/flash.env          # expected: 600 root:root
+  ```
+  A flash script run as root reads it. A script run as another user (for example `pi`) prints
+  `warning: not reading /etc/tankie/flash.env` and takes the login from `flash.conf` or the environment.
+  Expected: the flash script uses the new values, and no `warning: ignoring` line appears.
 - [ ] **OTA flash works with the new login.** Use the ESP's address: its DHCP lease on
   your router, or `192.168.4.1` if the ESP is on the `tankie-esp` AP. `tankie-serial wifi`
-  does not show the address yet (fixed with #199 part 2).
+  prints the ESP's address (`ip`) and mode (`sta` or `ap`) in its reply.
   ```bash
   OTA_URL=http://<esp-ip>/update bash raspberry_pi/flash_ota.sh
   ```
@@ -506,22 +556,17 @@ Measures the software part of the control path. It never moves the tank. Read
 - [ ] **Streaming.** Keep the brain running and open the Control tab video in a browser, then run `--scenario brain-stream`.
   Expected: a third line in the same file. Compare the three scenarios with `jq`, as in the tool's README.
 
-## 13. Known limits and not yet available
+## 13. Known limits
 
-- [ ] **Not yet available: the brain's live state in the Control tab (#210).** The page shows
-  `not published by the brain yet`. Nothing to test.
-- [ ] **Not yet available: ESP Wi-Fi and the OTA password in the Config tab (part 2 of #199).**
-  The ESP card in the Config tab says `coming soon`. Use the CLI steps in section 10.
 - [ ] **Known limit: `/ota/metadata` is not guarded.** It returns hardware info without a login.
   See [OTA](../../docs/ota.md).
 - [ ] **Known limit: no control when the Pi is down.** The ESP stops after its 1 s watchdog. Nothing else
   can drive it. This is accepted.
 - [ ] **Known limit: the UI user can write the three editable configs (#219).** A root helper is planned.
   Until it lands, a compromised UI process can change `brain.yaml`, `serial_bridge.yaml` and `ui.yaml`.
-- [ ] **Known limit (until #199 part 2): the OTA password in `flash.env` is readable by all users.**
-  `setup.sh` writes `flash.env` as `0644`, root-owned. A password in it can be read by any user on the Pi.
-  Keep the password in `raspberry_pi/conf/flash.conf` in your checkout (do not commit it) or in the
-  environment for each run (section 10), as [docs/ota.md](../../docs/ota.md#upload-via-elegantota) says.
+- [ ] **Known limit: `/etc/tankie/flash.env` is root-only, so a non-root run cannot read an OTA password in it.**
+  The flash scripts then warn and use `flash.conf` or the environment (section 10). Keep the login in one
+  place. See [OTA](../../docs/ota.md#upload-via-elegantota).
 
 ### Reporting results
 

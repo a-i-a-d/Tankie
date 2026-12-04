@@ -1,6 +1,6 @@
 """Operator CLI for the Tankie brain (issue #82, T6; A2: a new brain_cli.py).
 
-A separate, ESP-agnostic CLI (keeps ``tankie-serial.py`` focused on the ESP
+A separate, ESP-agnostic CLI (keeps ``tankie-serial`` focused on the ESP
 link) for the cross-process task channel (Q5/A5) and a read-only state view.
 It talks to the brain **through the task file** (the established
 cross-process pattern, like ``state.json``) — never directly to the motors

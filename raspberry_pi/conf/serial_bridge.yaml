@@ -60,7 +60,7 @@ command_timeout_ms_human: 500
 #   control_start    the modes at bridge start, e.g. {drive: ai, camera: human}.
 #                    Invalid values fall back to human, with a warning.
 #   maintenance_start  true turns on maintenance mode at start: the CLI
-#                    (tankie-serial.py, manual tests) counts as a human source.
+#                    (tankie-serial, manual tests) counts as a human source.
 #                    Invalid values fall back to false, with a warning.
 #
 # The modes and maintenance can be changed at runtime by the UI (socket
@@ -110,9 +110,9 @@ log_level: INFO
 # enforcement layer. Every `drive` that arrives on the bridge socket is
 # clamped by the profile of its source (the `src` field, issue #192):
 #   AI sources    (src brain, ai)  -> auto_profile   (the brain, ai_control.py)
-#   human sources (src ui, cli)    -> human_profile  (Pi UI backend, tankie-serial.py
+#   human sources (src ui, cli)    -> human_profile  (Pi UI backend, tankie-serial
 #                                                     socket mode, manual-test layer)
-# A missing or unknown src counts as cli (human). tankie-serial.py --raw
+# A missing or unknown src counts as cli (human). tankie-serial --raw
 # bypasses the bridge and is not clamped.
 #
 # The 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees

@@ -21,12 +21,16 @@ Arduino IDE:
 The OTA pages need a login (HTTP Basic, issue #201). The default is user
 `Tankie`, password `Tankie`. **Change both defaults.** Set your own login with
 `tankie-serial ota-auth --user <name>` (see below; `tankie-serial` is the installed
-name, and `tankie-serial.py` is the same script in `raspberry_pi/serial_bridge/`).
+name of `raspberry_pi/serial_bridge/tankie-serial.py`). The Pi config tab's ESP card
+does the same with a form (issue #199, part 2).
 Then give `flash_ota.sh` the same values, either in `raspberry_pi/conf/flash.conf`
 (`OTA_USER` / `OTA_PASS`) in your checkout, without committing that file, or in the
 environment for one run: `OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
-`/etc/tankie/flash.env` also works, but it is readable by every user on the Pi (mode
-`0644`), so do not put the password there until #199 part 2 lands.
+`/etc/tankie/flash.env` also works. `setup.sh` writes it `root:root` mode `0600`, so
+only root can read the password there. The flash scripts read it only when they run
+as root. A run as another user (for example `pi`) cannot read it: it prints a warning,
+skips the file, and takes `OTA_USER` / `OTA_PASS` from `conf/flash.conf` or the
+environment. Keep the login in one place so the two do not drift apart.
 
 The login guards `/update`, `/ota/start`, `/ota/upload` and `/ota/powersave`.
 `/ota/metadata` is **not** guarded by ElegantOTA: it returns hardware info and
@@ -59,7 +63,9 @@ exact name, look at the console output of the tool in the Arduino IDE. You can
 simply copy that file from `/tmp` and upload it via the ElegantOTA UI.
 
 ### Changing the OTA login
-Until the Pi config tab exists (#199), set the login over the serial bridge.
+Set the login from the Pi config tab's ESP card (it sends `set_ota_auth`), or over
+the serial bridge with `tankie-serial ota-auth`. Either way, update `OTA_USER` /
+`OTA_PASS` for `flash_ota.sh` to match.
 Maintenance mode must be on (`maintenance_start: true` in
 `serial_bridge.yaml`, or the bridge's maintenance toggle):
 

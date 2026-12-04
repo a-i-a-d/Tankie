@@ -99,14 +99,20 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # System-wide overrides (written by setup.sh on the tank)
 # flash.env is sourced as shell code, so only root may be able to change it
 # (#199 follow-up). A symlink, a non-regular file, a file not owned by root, or
-# one that is group/world-writable is ignored with a warning. The same check is
-# in every script that sources it (tests/pi_install_check.sh keeps them equal).
+# one that is group/world-writable is ignored with a warning. setup.sh writes it
+# 0600 (issue #199 part 2: OTA_PASS may be in it), so a run as a non-root user
+# cannot read it: that is a warning, and the file is skipped. Then OTA_USER and
+# OTA_PASS come from conf/flash.conf or the environment. The same check is in
+# every script that sources it (tests/pi_install_check.sh keeps them equal).
 # shellcheck disable=SC2120  # the optional path is for the guard test
 load_system_flash_env() {   # [path]
   local f="${1:-/etc/tankie/flash.env}" owner mode why=""
   [ -e "${f}" ] || [ -L "${f}" ] || return 0
   if [ -L "${f}" ] || [ ! -f "${f}" ]; then
     why="not a regular file"
+  elif [ ! -r "${f}" ]; then
+    printf 'warning: not reading %s: this user cannot read it (run as root, or set OTA_USER/OTA_PASS in conf/flash.conf or the environment)\n' "${f}" >&2
+    return 0
   else
     owner="$(stat -c %u "${f}" 2>/dev/null)" || owner=""
     mode="$(stat -c %a "${f}" 2>/dev/null)" || mode=""

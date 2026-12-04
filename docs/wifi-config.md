@@ -47,6 +47,14 @@ to the config portal. A reset (the portal's reset, or `set_wifi reset:true`)
 clears only the Wi-Fi fields and keeps the OTA login (issue #201). A version-1 blob (written before the OTA login existed)
 still reads its Wi-Fi fields; it has no OTA login, so the defaults apply.
 
+> **From the Pi UI (issue #199, part 2).** The config tab's ESP card sends `set_wifi`
+> (save or reset) and shows the ESP's `get_wifi` reply. Saving reboots the ESP.
+> If the new Wi-Fi is wrong, the ESP starts its setup AP `tankie-esp`
+> (`tankie1234`, as above). The Pi can still reach it over the serial link:
+> set Wi-Fi again from the ESP card. Limits: the SSID is 1–32 bytes, the password
+> is empty (open network) or 8–63 bytes, and a static IP needs a gateway.
+> See [serial-protocol.md](serial-protocol.md#command-notes) for the replies.
+>
 > The `set_wifi` / `get_wifi` serial commands write to this **same** sector —
 > see [serial-protocol.md](serial-protocol.md) — so the web and serial config
 > paths behave identically.

@@ -222,6 +222,13 @@ for maint in (False, True):
         allowed = src == "ui" or (src == "cli" and maint)
         for cmd in ADMIN:
             b = make_bridge(maintenance_start=maint)
+            if cmd["cmd"] == "get_wifi":
+                # get_wifi waits for the ESP's wifi line (issue #199): answer it.
+                def _answer_wifi(obj, b=b):
+                    b.sent.append(obj)
+                    b._on_wifi({"type": "wifi", "ssid": "tankie-lan", "mode": "sta", "ip": "10.0.0.7"})
+                    return True
+                b._send_line = _answer_wifi
             res = b._dispatch(dict(cmd, src=src))
             label = "%s src=%s maint=%s" % (cmd["cmd"], src, maint)
             if allowed:

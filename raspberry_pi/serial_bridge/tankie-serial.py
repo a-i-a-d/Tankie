@@ -6,28 +6,32 @@ Drives the tank through the bridge daemon (Unix socket) or directly over
 the serial port in raw mode.
 
 Usage:
-  tankie-serial.py drive --speed 50 --steer 0
-  tankie-serial.py pan 90
-  tankie-serial.py tilt 30
-  tankie-serial.py pan-rel 20                 # relative from current pan (issue #31)
-  tankie-serial.py tilt-rel -10               # relative from current tilt (issue #31)
-  tankie-serial.py center                     # pan=90 + tilt=90 (issue #31)
-  tankie-serial.py sweep --axis pan --from 0 --to 180 [--steps 20]  (issue #31)
-  tankie-serial.py stop
-  tankie-serial.py state
-  tankie-serial.py watchdog-test              # drop keep-alive; ESP watchdog fires only if moving (start a slow drive first)
-  tankie-serial.py wifi --ssid tankie-lan --pass hunter2 [--ip 192.168.178.126 --gateway 192.168.178.1]   (issue #56)
-  tankie-serial.py wifi --reset          # clear the stored WiFi config; the OTA login is kept (issue #56, #201)
-  tankie-serial.py wifi                  # query current ssid/mode/ip (issue #56)
+  tankie-serial drive --speed 50 --steer 0
+  tankie-serial pan 90
+  tankie-serial tilt 30
+  tankie-serial pan-rel 20                 # relative from current pan (issue #31)
+  tankie-serial tilt-rel -10               # relative from current tilt (issue #31)
+  tankie-serial center                     # pan=90 + tilt=90 (issue #31)
+  tankie-serial sweep --axis pan --from 0 --to 180 [--steps 20]  (issue #31)
+  tankie-serial stop
+  tankie-serial state
+  tankie-serial watchdog-test              # drop keep-alive; ESP watchdog fires only if moving (start a slow drive first)
+  tankie-serial wifi --ssid tankie-lan [--ip 192.168.178.126 --gateway 192.168.178.1]   (issue #56)
+                                         # the password is prompted (no echo), or read from
+                                         # stdin with --pass-stdin (empty line = open network).
+                                         # It is never a command-line argument (issue #199).
+  tankie-serial wifi --reset          # clear the stored WiFi config; the OTA login is kept (issue #56, #201)
+  tankie-serial wifi                  # print the ESP's ssid/mode/ip (issue #56, #199);
+                                         # ok:false if the ESP does not reply in time
                                          # wifi is acked by the ESP (issue #178): the reply is
                                          # ok:false when the ESP rejects the config. ssid/pass
                                          # may be UTF-8 (sent as raw bytes); control characters
                                          # and a line over 255 bytes are refused.
-  tankie-serial.py reboot                # reboot the ESP on demand (issue #56)
-  tankie-serial.py ota-auth --user Tankie   # set the ESP OTA login (issue #201); the
+  tankie-serial reboot                # reboot the ESP on demand (issue #56)
+  tankie-serial ota-auth --user Tankie   # set the ESP OTA login (issue #201); the
                                          # password is prompted (no echo) or read from
                                          # stdin, never taken from the command line
-  tankie-serial.py raw --port /dev/ttyS0          # direct, no daemon
+  tankie-serial raw --port /dev/ttyS0          # direct, no daemon
 
   --raw    Talk directly to the serial port (bypass the daemon).
   --config path to config.yaml (default: next to this script)
@@ -82,6 +86,22 @@ def check_wifi_text(name, value):
     wrong (issue #178). Non-ASCII UTF-8 is allowed. The value is never echoed."""
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
         sys.exit(f"{name} must not contain control characters")
+
+
+class _RefusePassFlag(argparse.Action):
+    """`wifi --pass VALUE` is refused: the value would be visible in `ps`."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error("--pass is not accepted (the password would show in `ps`): "
+                     "run wifi in a terminal to be prompted, or pipe it with --pass-stdin")
+
+
+def read_wifi_password(from_stdin):
+    """The Wi-Fi password: one line from stdin (--pass-stdin), or a no-echo
+    prompt in a terminal. Never a command-line argument, never printed."""
+    if from_stdin:
+        return sys.stdin.readline().rstrip("\r\n")
+    return getpass.getpass("Wi-Fi password (empty for an open network): ")
 
 
 def read_ota_password():
@@ -201,7 +221,10 @@ def main():
 
     wf = sub.add_parser("wifi", help="configure/query WiFi over the serial link (issue #56)")
     wf.add_argument("--ssid", default=None, help="WiFi SSID (required unless --reset)")
-    wf.add_argument("--pass", dest="passw", default=None, help="WiFi password")
+    wf.add_argument("--pass-stdin", action="store_true",
+                    help="read the WiFi password as one line from stdin (no echo prompt)")
+    wf.add_argument("--pass", dest="legacy_pass", nargs="?", default=None,
+                    action=_RefusePassFlag, help=argparse.SUPPRESS)
     wf.add_argument("--ip", default=None, help="static IP (empty/dhcp = DHCP)")
     wf.add_argument("--gateway", default=None, help="gateway (optional; derived x.x.x.1 if omitted)")
     wf.add_argument("--reset", action="store_true", help="wipe the stored WiFi config")
@@ -249,9 +272,11 @@ def main():
         if args.reset:
             cmd = {"cmd": "set_wifi", "reset": True}
         elif args.ssid:
-            cmd = {"cmd": "set_wifi", "ssid": args.ssid}
-            if args.passw is not None:
-                cmd["pass"] = args.passw
+            if not args.pass_stdin and not sys.stdin.isatty():
+                ap.error("wifi needs the password: run it in a terminal (prompt) "
+                         "or give it on stdin with --pass-stdin")
+            cmd = {"cmd": "set_wifi", "ssid": args.ssid,
+                   "pass": read_wifi_password(args.pass_stdin)}
             if args.ip is not None:
                 cmd["ip"] = args.ip
             if args.gateway is not None:

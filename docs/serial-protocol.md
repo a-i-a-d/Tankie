@@ -63,7 +63,7 @@ the WiFi config (ssid / pass / optional static ip + gateway, or `reset:true` to
 clear the Wi-Fi fields; the OTA login is kept) in the **same reserved EEPROM sector `0x3FB000`** the config portal
 uses (see [wifi-config.md](wifi-config.md)) and reboots to apply — the exact
 same path, so the web and serial config paths behave identically. `get_wifi`
-echoes the current `ssid` / `mode` / `ip` (no password). `reboot` restarts the
+gets the ESP's `wifi` line back (see below). `reboot` restarts the
 ESP on demand (so an agent with only serial access can reboot the tank without
 power-cycling). `set_wifi`, `get_wifi` and `reboot` have been part of the
 protocol since proto 1.
@@ -77,10 +77,34 @@ the bridge waits for that ack like it does for a drive. The bridge replies:
 - `{"ok":false,"error":"ESP rejected set_wifi: code=… field=…","code":…,"field":…}`
   when the ESP answers with an `error` (`missing`, `range` or `overflow`). Nothing
   is stored and the ESP does not reboot.
-- `{"ok":false,"error":"no ack from ESP within N ms"}` when no reply comes in
+- `{"ok":false,"error":"no ack from ESP within N ms","code":"timeout"}` when no reply comes in
   time. The config is not confirmed, so the caller must check with `get_wifi`.
+- `{"ok":false,"error":"serial link down — command not sent","code":"link_down"}`
+  when the serial link is closed (nothing was written).
 
 The password is never echoed in a reply, a log line or `state.json`.
+
+**`get_wifi` reply (issue #199, part 2).** The bridge sends `{"cmd":"get_wifi"}`
+and waits for the ESP's `{"type":"wifi","ssid":…,"mode":…,"ip":…}` line (sent
+by the firmware's `emitWifi`). That line has no `id`, so the bridge matches it to
+the one `get_wifi` in flight: a single slot, and one `get_wifi` at a time. A
+`wifi` line with no `get_wifi` waiting (for example after a timeout) is ignored.
+The bridge replies:
+
+- `{"ok":true,"ssid":"tankie-lan","mode":"sta","ip":"192.168.178.126"}`. Only
+  these three fields are returned, whatever else the line carries. A line with
+  a missing or non-text field is ignored, so the wait ends in a timeout.
+- `{"ok":false,"error":"no wifi reply from ESP within N ms","code":"timeout"}`
+  when the ESP does not answer in time (`ack_timeout_ms`).
+- `{"ok":false,"error":"serial link down — command not sent","code":"link_down"}`
+  when the link is closed.
+
+`get_wifi` is allowed from `ui`, or from `cli` with maintenance on (never from
+AI sources), in any control mode. It holds no bridge lock while it waits. Until
+the firmware echoes an `id` on the `wifi` line, a late `wifi` reply that arrives
+after a timeout, while another `get_wifi` is waiting, would answer that one.
+Both replies carry the same ESP state, so the risk is a stale value, not a
+wrong command.
 
 **Encoding (issue #178).** `ssid` and `pass` may contain UTF-8 (for example
 `Café`). The bridge sends them as raw UTF-8 bytes, not `\uXXXX` escapes. The
@@ -220,7 +244,7 @@ The **speed profile** is enforced in the bridge
 clamped by `auto_profile`, every `drive` from a human source by
 `human_profile` (`max_speed`/`max_steer`) before it reaches the ESP. The
 250 ms keep-alive re-sends the clamped values. `human_profile` is off by
-default (full ±255). `tankie-serial.py --raw` bypasses the bridge and is not
+default (full ±255). `tankie-serial --raw` bypasses the bridge and is not
 clamped.
 
 ## Bridge socket: `src` tag (issue #192)
@@ -234,7 +258,7 @@ its source. It is self-declared (trust-based, not a security boundary):
 | `brain`| AI      | `auto_profile`      | `raspberry_pi/brain/bridge_client.py`      |
 | `ai`   | AI      | `auto_profile`      | `ai-control/LocalAI/ai_control.py`         |
 | `ui`   | human   | `human_profile`     | Pi UI backend (#197, #198)                 |
-| `cli`  | human   | `human_profile`     | `tankie-serial.py` (socket mode), manual-test bridge adapter, `flash_ota.sh` |
+| `cli`  | human   | `human_profile`     | `tankie-serial` (socket mode), manual-test bridge adapter, `flash_ota.sh` |
 
 A missing, unknown or non-string `src` is treated as `cli` (human). `src` is
 used only by the bridge to pick the speed profile and for a debug log line. It
@@ -259,7 +283,7 @@ the drive and one for the camera, each `ai` or `human`:
   and `maintenance_start` (default `false`) in `serial_bridge.yaml`. An invalid
   value falls back to `human` / `false` with a warning in the bridge log.
 - **Maintenance mode** is a UI toggle, off by default. While it is on, `cli`
-  counts as a human source. Manual tests and `tankie-serial.py` need it.
+  counts as a human source. Manual tests and `tankie-serial` need it.
 - **Only `src: ui` may switch modes**: `control` and `maintenance`. Every
   drive-mode change stops the tank and clears the active drive. A camera-only
   change writes no stop.
@@ -315,7 +339,7 @@ stops 500–750 ms after the last refresh.
   #138), state store
   (`/var/lib/tankie/state.json`), Unix socket (`/run/tankie/bridge.sock`).
   Installed by `setup.sh` to `/usr/local/lib/tankie/bridge.py`.
-- `tankie-serial.py` — CLI: `drive --speed 50 --steer 0`, `pan 90`, `tilt 30`,
+- `tankie-serial` (the installed name of `raspberry_pi/serial_bridge/tankie-serial.py`) — CLI: `drive --speed 50 --steer 0`, `pan 90`, `tilt 30`,
   `pan-rel 20`, `tilt-rel -10`, `center`, `sweep --axis pan --from 0 --to 180
   [--steps 20]`, `stop`, `state`, `watchdog-test`, `wifi --ssid tankie-lan
   --pass hunter2 [--ip 192.168.178.126 --gateway 192.168.178.1]` / `wifi

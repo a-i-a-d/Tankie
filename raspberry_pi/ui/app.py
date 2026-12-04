@@ -6,6 +6,9 @@ Routes:
     GET  /api/state        the serial bridge state (``{"cmd":"state","src":"ui"}``)
     GET  /api/config       current values of the editable settings (no secrets)
     POST /api/config/{group}  validate and save one group: brain | bridge | ui
+    GET  /api/esp/wifi     the ESP's Wi-Fi (ssid, mode, ip; no password)
+    POST /api/esp/wifi     save a Wi-Fi config, or {"reset": true} (set_wifi, acked)
+    POST /api/esp/ota-auth set the ESP's OTA login (set_ota_auth, acked)
     WS   /ws/ping          auth check only; replies ``pong``
     WS   /ws/control       the control tab (issue #198): JSON messages in,
                            state pushes out; see ``control.py``
@@ -34,6 +37,7 @@ from .auth import BasicAuthMiddleware, check_credentials, clear_auth_cache, vali
 from .bridge_client import BridgeUnavailable, send_command
 from .config import ConfigError, UIConfig, load_config, validate_username, write_auth
 from .control import Client, ControlHub, ControlTiming
+from .esp import EspInputError, validate_ota_auth, validate_wifi
 from .settings import (
     GROUPS,
     SettingsError,
@@ -275,6 +279,77 @@ def create_app(
             "message": message,
         }
 
+    # -- ESP card (issue #199, part 2) -----------------------------------------
+    # Every ESP command goes to the bridge as src=ui: the bridge allows ui in
+    # any control mode and never accepts these from brain or ai. The password
+    # is only ever in the request body and the bridge line; it is never logged
+    # or returned.
+
+    async def _esp_send(cmd: Dict[str, Any]) -> Dict[str, Any]:
+        return await send_command(cfg.bridge_socket, dict(cmd, src="ui"),
+                                  timeout_s=cfg.bridge_timeout_s)
+
+    @app.get("/api/esp/wifi")
+    async def get_esp_wifi():
+        try:
+            reply = await _esp_send({"cmd": "get_wifi"})
+        except BridgeUnavailable as exc:
+            return _bridge_down(exc)
+        return _esp_response(reply, lambda: {
+            "ssid": reply.get("ssid"), "mode": reply.get("mode"), "ip": reply.get("ip"),
+        })
+
+    @app.post("/api/esp/wifi")
+    async def post_esp_wifi(request: Request):
+        if not _same_origin(request.headers):
+            log.warning("ESP Wi-Fi refused: cross-origin %r", request.headers.get("origin"))
+            return _error(403, "cross-origin request refused")
+        try:
+            body = await _json_body(request)
+        except _HTTPError as exc:
+            return _error(exc.status, exc.message)
+        try:
+            fields = validate_wifi(body)
+        except EspInputError as exc:
+            return _error(422, "invalid settings", errors=exc.errors)
+        action = "reset" if fields.get("reset") else "save"
+        try:
+            reply = await _esp_send(dict(fields, cmd="set_wifi"))
+        except BridgeUnavailable as exc:
+            return _bridge_down(exc)
+        log.info("ESP Wi-Fi %s: %s", action, "ok" if reply.get("ok") else reply.get("code"))
+        return _esp_response(reply, lambda: {
+            "message": ("Wi-Fi reset. The ESP reboots now and has no Wi-Fi until it is set again."
+                        if action == "reset" else
+                        "Wi-Fi saved. The ESP reboots now to apply it. If it cannot join the "
+                        "network, it starts its setup AP tankie-esp; set Wi-Fi again from here."),
+        })
+
+    @app.post("/api/esp/ota-auth")
+    async def post_esp_ota_auth(request: Request):
+        if not _same_origin(request.headers):
+            log.warning("ESP OTA login refused: cross-origin %r", request.headers.get("origin"))
+            return _error(403, "cross-origin request refused")
+        try:
+            body = await _json_body(request)
+        except _HTTPError as exc:
+            return _error(exc.status, exc.message)
+        try:
+            login = validate_ota_auth(body)
+        except EspInputError as exc:
+            return _error(422, "invalid settings", errors=exc.errors)
+        try:
+            reply = await _esp_send(dict(login, cmd="set_ota_auth"))
+        except BridgeUnavailable as exc:
+            return _bridge_down(exc)
+        log.info("ESP OTA login set: %s", "ok" if reply.get("ok") else reply.get("code"))
+        return _esp_response(reply, lambda: {
+            "user": login["user"],
+            "message": ("OTA login saved on the ESP. Update OTA_USER and OTA_PASS in "
+                        "/etc/tankie/flash.env (or flash.conf) to match, or flash_ota.sh "
+                        "will fail to log in."),
+        })
+
     # -- control tab ----------------------------------------------------------
 
     @app.websocket("/ws/ping")
@@ -324,6 +399,47 @@ def create_app(
             await hub.disconnect(client)
 
     return app
+
+
+# Bridge reply codes for ESP input the ESP itself refuses (or the bridge refuses
+# before sending). Their field names a form input; the message names no value.
+_ESP_INPUT_CODES = ("missing", "range", "overflow")
+
+
+def _bridge_down(exc: BridgeUnavailable) -> JSONResponse:
+    """The bridge did not answer: 504 when it timed out, else 503."""
+    if exc.timed_out:
+        log.warning("bridge did not answer in time")
+        return _error(504, "the bridge did not answer in time", code="timeout")
+    log.warning("bridge unavailable: %s", exc)
+    return _error(503, "the bridge is unavailable", code="link_down")
+
+
+def _esp_response(reply: Dict[str, Any], ok_body) -> JSONResponse:
+    """Map a bridge reply for an ESP command to an HTTP result.
+
+    200 ok (``ok_body()`` is merged in); 422 the ESP or the bridge refused an
+    input (``errors`` names the field); 403 the bridge's source gate; 504 no
+    ESP reply in time; 503 the serial link is down; 502 any other ESP error.
+    The bridge's message is passed on only where it names no value.
+    """
+    if reply.get("ok") is True:
+        return JSONResponse({"ok": True, **ok_body()})
+    code = reply.get("code")
+    field = reply.get("field")
+    message = str(reply.get("error") or "the ESP did not confirm the command")
+    if code == "timeout":
+        return _error(504, "the ESP did not answer in time", code=code)
+    if code == "link_down":
+        return _error(503, "the serial link to the ESP is down", code=code)
+    if code == "mode":
+        return _error(403, message, code=code)
+    if code in _ESP_INPUT_CODES:
+        # overflow has no field from the bridge: the password is the usual cause.
+        name = field if isinstance(field, str) and field else "pass"
+        return _error(422, "the ESP refused these settings", code=code,
+                      errors={name: "the ESP refused this value (%s)" % code})
+    return _error(502, message, code=code)
 
 
 async def _json_body(request: Request) -> Dict[str, Any]:
