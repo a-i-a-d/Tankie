@@ -34,6 +34,7 @@ pages above link to them rather than duplicating them.
 | Pi UI test suite | `tests/ui/` (run with `bash tests/run_ui_tests.sh`; see [Raspberry Pi](../raspberry_pi/README.md#pi-ui-control-and-config-page)) |
 | Manual / hardware-only tests | [tests/manual/README.md](../tests/manual/README.md) |
 | VLM benchmark tool | [tools/vlm-benchmark/README.md](../tools/vlm-benchmark/README.md) |
+| Control-path latency tool (UI → bridge → ESP) | [tools/latency/README.md](../tools/latency/README.md) |
 
 ## Cross-linking convention
 
