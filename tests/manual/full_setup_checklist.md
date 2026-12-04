@@ -492,7 +492,7 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
 - [ ] **set_wifi reports the ESP's errors.** Maintenance on. A password of 65
   characters is longer than the ESP allows (64):
   ```bash
-  tankie-serial wifi --ssid tankie-lan --pass "$(printf 'x%.0s' $(seq 65))"
+  printf 'x%.0s' $(seq 65) | tankie-serial wifi --ssid tankie-lan --pass-stdin
   tankie-serial state          # link_up stays true: the ESP did not reboot
   ```
   Expected: `"ok": false`, `"code": "range"`, `"field": "pass"`, and the error
@@ -505,7 +505,7 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
   ```
   Expected: `"ok": true`. The ESP reboots. With no saved Wi-Fi it opens the `tankie-esp` AP. The same
   `OTA_USER`/`OTA_PASS` still work: `OTA_URL=http://192.168.4.1/update bash raspberry_pi/flash_ota.sh`.
-  A `401` means the OTA login changed. Set the Wi-Fi again with `tankie-serial wifi --ssid ... --pass ...`.
+  A `401` means the OTA login changed. Set the Wi-Fi again with `tankie-serial wifi --ssid ...` (it prompts for the password).
 
 ## 11. Optional: recording human driving
 

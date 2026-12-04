@@ -31,6 +31,10 @@ only root can read the password there. The flash scripts read it only when they 
 as root. A run as another user (for example `pi`) cannot read it: it prints a warning,
 skips the file, and takes `OTA_USER` / `OTA_PASS` from `conf/flash.conf` or the
 environment. Keep the login in one place so the two do not drift apart.
+`flash.env` also holds `TANKIE_SKETCH_DIR` and `TANKIE_FLASH_DIR`, which the helpers
+installed in `/usr/local/bin` (`tankie-build`, `tankie-flash`, `tankie-flash-ota`)
+need to find the sketch. Run those helpers with `sudo`, or set the four variables in
+the environment.
 
 The login guards `/update`, `/ota/start`, `/ota/upload` and `/ota/powersave`.
 `/ota/metadata` is **not** guarded by ElegantOTA: it returns hardware info and

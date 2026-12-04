@@ -82,7 +82,7 @@ load_system_flash_env() {   # [path]
   if [ -L "${f}" ] || [ ! -f "${f}" ]; then
     why="not a regular file"
   elif [ ! -r "${f}" ]; then
-    printf 'warning: not reading %s: this user cannot read it (run as root, or set OTA_USER/OTA_PASS in conf/flash.conf or the environment)\n' "${f}" >&2
+    printf 'warning: not reading %s: this user cannot read it (run with sudo, or set TANKIE_SKETCH_DIR, TANKIE_FLASH_DIR, OTA_USER and OTA_PASS in the environment or conf/flash.conf)\n' "${f}" >&2
     return 0
   else
     owner="$(stat -c %u "${f}" 2>/dev/null)" || owner=""

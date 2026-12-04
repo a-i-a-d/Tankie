@@ -100,7 +100,12 @@ def read_wifi_password(from_stdin):
     """The Wi-Fi password: one line from stdin (--pass-stdin), or a no-echo
     prompt in a terminal. Never a command-line argument, never printed."""
     if from_stdin:
-        return sys.stdin.readline().rstrip("\r\n")
+        line = sys.stdin.readline()
+        if line == "":
+            # EOF (failed producer, </dev/null): don't silently configure an
+            # open network. An intentionally empty line ("\n") still means open.
+            sys.exit("no password on stdin (send an empty line for an open network)")
+        return line.rstrip("\r\n")
     return getpass.getpass("Wi-Fi password (empty for an open network): ")
 
 

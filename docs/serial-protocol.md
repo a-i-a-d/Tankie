@@ -342,7 +342,8 @@ stops 500–750 ms after the last refresh.
 - `tankie-serial` (the installed name of `raspberry_pi/serial_bridge/tankie-serial.py`) — CLI: `drive --speed 50 --steer 0`, `pan 90`, `tilt 30`,
   `pan-rel 20`, `tilt-rel -10`, `center`, `sweep --axis pan --from 0 --to 180
   [--steps 20]`, `stop`, `state`, `watchdog-test`, `wifi --ssid tankie-lan
-  --pass hunter2 [--ip 192.168.178.126 --gateway 192.168.178.1]` / `wifi
+  [--ip 192.168.178.126 --gateway 192.168.178.1]` (password prompted, or one
+  line on stdin with `--pass-stdin`) / `wifi
   --reset` / `wifi` (query), `reboot` (or `--raw` to talk to the port
   directly). Installed by `setup.sh` as `tankie-serial` in `/usr/local/bin`.
 - `conf/serial_bridge.yaml` — single config source (serial_port, baud,
