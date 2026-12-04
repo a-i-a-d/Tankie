@@ -343,8 +343,9 @@ Full history and diagnosis: [#21](https://github.com/a-i-a-d/Tankie/issues/21).
   [#57](https://github.com/a-i-a-d/Tankie/issues/57)). The ESP ignores it since
   protocol version 2 (#200), and the Pi UI reaches the video through mediamtx.
 - The bridge checks the ESP's protocol version on `hello` (#144, #200). On a
-  mismatch it refuses motion and publishes `proto_ok: false` in its state. See
-  `docs/serial-protocol.md`.
+  mismatch it refuses motion and publishes `proto_ok: false` in its state. The
+  bridge asks for the hello itself on start (and once more after 3 s), so a
+  restart does not need an ESP reboot (#212). See `docs/serial-protocol.md`.
 - Audio (mic/speaker) is a separate concern and is being folded into the Pi
   web app; see [#20](https://github.com/a-i-a-d/Tankie/issues/20) and
   [#21](https://github.com/a-i-a-d/Tankie/issues/21).

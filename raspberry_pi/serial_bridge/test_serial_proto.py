@@ -16,6 +16,7 @@ through the protocol test matrix:
   T9  pan-rel / tilt-rel relative moves -> ack; state.pan/tilt moved (issue #31)
   T10 center -> ack; state.pan=90 AND state.tilt=90 (issue #31)
   T11 sweep pan 0->180 -> ack; servo steps; {"type":"sweep","done":true} (issue #31)
+  T12 hello command -> {"type":"hello","proto":2,"fw":...}; no ack (issue #212)
 
 Usage:
   python3 test_serial_proto.py [--port /dev/ttyS0] [--baud 921600]
@@ -301,6 +302,25 @@ def main():
         check("sweep done emitted", done is not None, f"lines={lines}")
         if done:
             check("sweep done axis==pan", done.get("axis") == "pan", f"done={done}")
+
+        # ------------------------------------------------------------------
+        # T12 — hello request (issue #212): the ESP re-sends its hello line,
+        # with no ack and no motion. Firmware without the command ignores it,
+        # so a missing hello here means old firmware, not a failure of T1.
+        # ------------------------------------------------------------------
+        print("T12: hello command -> hello line again (proto 2), no ack")
+        p.flush()
+        p.send({"cmd": "hello"})
+        lines = p.read_lines(timeout=2.0, want='"hello"')
+        verbose(f"hello request lines: {lines}")
+        hello = next((m for m in lines if isinstance(m, dict) and m.get("type") == "hello"), None)
+        check("hello re-sent", hello is not None, f"lines={lines}")
+        if hello:
+            check("re-sent hello proto==2", hello.get("proto") == 2, f"hello={hello}")
+            check("re-sent hello has fw", "fw" in hello, f"hello={hello}")
+        check("hello request is not acked",
+              not any(isinstance(m, dict) and m.get("type") in ("ack", "error") for m in lines),
+              f"lines={lines}")
 
         # Clean up: stop the tank.
         p.send({"cmd": "stop"})

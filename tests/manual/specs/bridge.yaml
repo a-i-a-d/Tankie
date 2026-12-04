@@ -114,11 +114,11 @@
 
 - id: S2-08
   layer: bridge
-  title: "protocol version check (issue #200, #144)"
+  title: "protocol version check (issue #200, #144, #212)"
   safety: low
   action: {cmd: state}
   observe:
-    expected: "With matching firmware the bridge state reports proto 2 and proto_ok true (the hello proto was checked). A mismatched ESP shows proto_ok false, and motion is refused with code proto."
+    expected: "With matching firmware the bridge state reports proto 2 and proto_ok true (the hello proto was checked). The bridge asks the ESP for its hello on start (and once more after 3 s without one), so this also holds after a bridge restart while the ESP keeps running; no ESP reboot is needed. A mismatched ESP shows proto_ok false, and motion is refused with code proto. Firmware without the hello command never replies, so proto stays null there."
     auto:
       - path: state.proto
         eq: 2

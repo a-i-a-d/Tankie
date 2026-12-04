@@ -28,6 +28,7 @@ The protocol version is **2** (`hello` `"proto":2`, see
 {"cmd":"set_wifi","reset":true}
 {"cmd":"get_wifi"}
 {"cmd":"reboot"}
+{"cmd":"hello"}
 ```
 
 ## ESP → Pi (responses)
@@ -66,6 +67,13 @@ ESP on demand (so an agent with only serial access can reboot the tank without
 power-cycling). `set_wifi`, `get_wifi` and `reboot` have been part of the
 protocol since proto 1.
 
+`hello` (issue #212) makes the ESP send its `hello` line again, in the same
+format as at boot (`proto`, `fw`). It is read-only: no `ack`, no `seq` change,
+no motion and no state change. The hello line itself is the reply, as with
+`get_wifi`. The bridge sends it on start (see Protocol version). The command is
+additive, so the protocol stays at 2; firmware without it ignores the unknown
+command.
+
 ## Protocol version 2 (issue #200)
 
 `proto` 2 is the first version after the ESP control split:
@@ -88,10 +96,15 @@ protocol since proto 1.
   `set_wifi` / `get_wifi` / `reboot`. A mismatched `hello` also clears a
   running drive and sends one `stop`. A later matching `hello` re-enables
   motion. Before the first `hello`, `proto` and `proto_ok` are `null` and
-  motion is not blocked. An ESP that booted before the bridge does not resend
-  `hello`, and the protocol has no command to ask for it again, so the bridge
-  cannot check that ESP. Restart the ESP (power cycle, or `reboot`) to get a
-  `hello`.
+  motion is not blocked.
+- **Hello request (#212):** the bridge sends `{"cmd":"hello"}` once after it
+  opens the serial port, and once more if no `hello` has arrived after 3 s
+  (`Bridge.HELLO_RETRY_S`). It never retries after that and never refuses
+  motion on its own. So a bridge restart while the ESP keeps running learns
+  the proto too, and the gap that needed an ESP reboot is closed for firmware
+  with the command. Firmware without the command (older proto 2 builds) ignores
+  the request, and `proto` stays `null` there. Restart the ESP (power cycle, or
+  `reboot`) to get a `hello` from that firmware.
 
 ## Rules
 

@@ -44,6 +44,10 @@ Client side (Unix socket, one JSON object per line; issue #193):
   EXPECTED_PROTO. On a mismatch (or a missing proto) the bridge logs an error,
   publishes proto_ok:false and refuses motion (code "proto"); stop and state
   still work. See docs/serial-protocol.md.
+  Hello request (issue #212): the bridge sends {"cmd":"hello"} after it opens
+               the port, and once more if no hello came within
+               Bridge.HELLO_RETRY_S. A bridge restart with the ESP still
+               running then learns the proto too.
   ESP → Pi:   {"type":"hello","proto":2,"fw":"v0.1-serial"}
                {"type":"ack","seq":1}
                {"type":"error","seq":2,"code":"range","field":"speed"}
@@ -344,6 +348,9 @@ class Bridge:
     stops the pings, and systemd restarts the bridge.
     """
 
+    # Issue #212: seconds to wait for the ESP's hello before one retry request.
+    HELLO_RETRY_S = 3.0
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.state = StateStore(cfg["state_file"])
@@ -396,6 +403,14 @@ class Bridge:
         self._proto_ok = None
         # Time of the last "rejected" info log (rate limit, see _reject).
         self._last_reject_log = float("-inf")
+        # Issue #212: the bridge asks for hello itself. _hello_requested_at is
+        # the monotonic time of the request sent by start() (None before it);
+        # the writer loop re-sends once if no hello has arrived after
+        # _hello_retry_s. Written only before the worker threads start, and
+        # afterwards only by _writer_loop, so it needs no lock.
+        self._hello_requested_at = None
+        self._hello_retried = False
+        self._hello_retry_s = self.HELLO_RETRY_S
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -403,6 +418,11 @@ class Bridge:
         log.info("starting bridge: port=%s baud=%d keepalive=%dms",
                  self.cfg["serial_port"], self.cfg["baud"], self.cfg["keepalive_ms"])
         self._open_serial()
+        # Issue #212: the ESP sends hello only at boot. Ask for it now, so a
+        # bridge restart while the ESP keeps running still learns the proto.
+        # Firmware without the command ignores the line.
+        self._hello_requested_at = time.monotonic()
+        self._send_hello_request()
         self._create_socket()
         self.state.update(link_up=True)
         self._publish_control()
@@ -471,6 +491,32 @@ class Bridge:
             ser.flush()
         return True
 
+    def _send_hello_request(self):
+        """Issue #212: ask the ESP to re-send its hello line. Only a serial
+        write; no ack is awaited (the hello line is the reply)."""
+        try:
+            if not self._send_line({"cmd": "hello"}):
+                log.warning("hello request not sent: serial link is down")
+        except Exception as e:
+            log.error("hello request failed: %s", e)
+
+    def _maybe_retry_hello(self, now):
+        """Issue #212: send the hello request once more if no hello has arrived
+        within _hello_retry_s of the first request. `now` is a monotonic time
+        (injected by tests). Called from _writer_loop. It takes no lock; the
+        read of _proto_ok is a single attribute read, and a stale read can only
+        cause one extra request."""
+        if self._hello_retried or self._hello_requested_at is None:
+            return
+        if self._proto_ok is not None:
+            return  # a hello arrived: no retry
+        if now - self._hello_requested_at < self._hello_retry_s:
+            return
+        self._hello_retried = True
+        log.info("no hello from ESP after %.1f s: requesting it once more",
+                 self._hello_retry_s)
+        self._send_hello_request()
+
     # -- control modes (issue #193) ------------------------------------------
     #
     # Who may control the drive or the camera right now:
@@ -502,8 +548,11 @@ class Bridge:
         from EXPECTED_PROTO, else None (issue #144, #200). Caller holds _mode_lock.
 
         Fail closed: after a mismatch or a missing proto, every motion command
-        is refused. Before the first hello (_proto_ok is None) motion is allowed,
-        because an ESP that booted before the bridge does not resend hello.
+        is refused. Before the first hello (_proto_ok is None) motion is allowed:
+        the bridge asks for hello on start and once more after 3 s (issue #212),
+        but a firmware without the hello command never answers, so the proto
+        can stay unknown. The bridge does not fail closed on that (a decision
+        for later).
         """
         if self._proto_ok is not False:
             return None
@@ -753,6 +802,7 @@ class Bridge:
                             log.error("keep-alive send failed: %s", e)
                             self.state.update(link_up=False)
 
+            self._maybe_retry_hello(time.monotonic())
             self._watchdog_ping()
             time.sleep(keepalive_s)
 
@@ -866,17 +916,24 @@ class Bridge:
             with self._mode_lock:
                 self._proto = proto if known else None
                 self._proto_ok = ok
-                self.state.update(link_up=True, watchdog_fired=False,
-                                  proto=self._proto, proto_ok=ok)
             # A drive that was running before a mismatched hello must not
             # keep going: clear it and send one stop, under the same lock the
-            # keep-alive uses.
+            # keep-alive uses. This runs BEFORE the state write, so a failing
+            # state write (issue #212) cannot skip the stop.
             if not ok and self._active_drive is not None:
                 self._active_drive = None
                 try:
                     self._send_line({"cmd": "stop"})
                 except Exception as e:
                     log.error("stop after proto mismatch failed: %s", e)
+            # Issue #212: the state write must not kill the reader thread. An
+            # error is logged and the reader keeps going.
+            try:
+                with self._mode_lock:
+                    self.state.update(link_up=True, watchdog_fired=False,
+                                      proto=self._proto, proto_ok=ok)
+            except Exception as e:
+                log.error("state write after hello failed: %s", e)
 
     def _on_state(self, msg):
         """Handle a periodic state broadcast from the ESP (reader thread)."""

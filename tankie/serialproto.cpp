@@ -261,6 +261,11 @@ void SerialProto::dispatchLine(const char* line, size_t len) {
     handleGetWifi();
   } else if (strcmp(cmd, "reboot") == 0) {
     handleReboot();
+  } else if (strcmp(cmd, "hello") == 0) {
+    // Issue #212: re-send the boot hello line (same format), so a bridge that
+    // restarted while the ESP kept running can learn the proto. Read-only: no
+    // ack, no seq bump, no motion or state change. The hello line is the reply.
+    emitHello();
   }
   // Unknown cmd (including the removed set_stream, proto 2) -> silently
   // ignore, no ack and no error (non-JSON / foreign lines coexist).

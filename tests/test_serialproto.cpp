@@ -87,6 +87,38 @@ TEST(hello_proto_version_is_two) {
   CHECK(SERIAL_PROTO_VERSION == 2);
 }
 
+// Issue #212: {"cmd":"hello"} re-sends the boot hello line, with the same
+// format and proto, and does nothing else (no ack, no seq bump, no motion).
+TEST(hello_command_resends_hello_with_proto_two) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"hello\"}");
+  CHECK(capturedHasLine("{\"type\":\"hello\",\"proto\":2,\"fw\":\"v0.1-serial\"}"));
+  CHECK_EQ_INT(Serial.captured().size(),
+               std::string("{\"type\":\"hello\",\"proto\":2,\"fw\":\"v0.1-serial\"}\n").size());
+}
+
+TEST(hello_command_causes_no_motion_or_state_change) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":120,\"steer\":0}");
+  proto.injectLine("{\"cmd\":\"pan\",\"angle\":30}");
+  Serial.clearCapture();
+  const unsigned long seqBefore = proto.seq();
+  const int speedBefore = proto.speed();
+  const int steerBefore = proto.steer();
+  const int panBefore = proto.pan();
+  const int tiltBefore = proto.tilt();
+  const int pwmBefore = host_pwm[PWMA];
+  proto.injectLine("{\"cmd\":\"hello\"}");
+  CHECK_EQ_INT(proto.seq(), seqBefore);          // no seq bump
+  CHECK(proto.speed() == speedBefore);           // drive state unchanged
+  CHECK(proto.steer() == steerBefore);
+  CHECK(proto.pan() == panBefore);               // servos unchanged
+  CHECK(proto.tilt() == tiltBefore);
+  CHECK_EQ_INT(host_pwm[PWMA], pwmBefore);       // motors unchanged
+  CHECK(!capturedContains("\"type\":\"ack\""));    // no ack
+  CHECK(!capturedContains("\"type\":\"error\""));  // no error
+}
+
 // ---------------------------------------------------------------------------
 // T2 — drive command: ack + seq + motors actually move
 // ---------------------------------------------------------------------------

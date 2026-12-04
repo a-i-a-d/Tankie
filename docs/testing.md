@@ -35,8 +35,9 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   (missing/empty ssid, oversized ssid/pass, bad ip/gateway) is rejected with
   no save, a full-cap (64-char ssid+pass) line is not truncated (`lineBuf_`
   128→256), and `get_wifi` returns ssid/mode/ip (no password).
-- `tests/test_serialproto.cpp` also covers `hello` proto 2 and the
-  `set_stream` removal (a `set_stream` line takes the unknown-command path:
+- `tests/test_serialproto.cpp` also covers `hello` proto 2, the `hello`
+  request command (issue #212: re-sends the hello line, no motion, no state
+  change) and the `set_stream` removal (a `set_stream` line takes the unknown-command path:
   no ack, no error, no `stream_url` in `state`) (issue #200).
 - `tests/test_reboot_guard.cpp` — the motors are stopped before the reboot
   delay and before the restart (serial `reboot` and the config portal).
@@ -63,7 +64,11 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   a zero drive and state still work; motion is allowed before the first hello;
   a mismatch clears a running drive; no `set_stream` is ever written; start()
   has no stream thread; the watchdog health check still covers the reader and
-  socket threads.
+  socket threads. Issue #212: start() sends one `hello` request, the writer
+  loop re-sends it once after 3 s with no hello (and never after one), and a
+  restarted bridge learns the proto from the reply. A state write that raises
+  during a mismatched hello still sends the stop and keeps the reader alive.
+  The mismatch path waits for a dispatcher that holds `_active_drive_lock`.
 - `tests/bridge_watchdog_harness.py` — the Pi bridge daemon's systemd notify
   (issue #194): `READY=1` / `STOPPING=1`, `WATCHDOG=1` pings from the writer loop
   only while healthy, no-op without `NOTIFY_SOCKET`, the `@` abstract socket form,

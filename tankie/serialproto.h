@@ -19,6 +19,9 @@
 //   {"cmd":"get_wifi"}                  (issue #56: echo ssid/mode/ip)
 //   {"cmd":"reboot"}                    (issue #56: reboot the ESP on demand,
 //        e.g. so a Pi-only agent can restart the tank without power-cycling)
+//   {"cmd":"hello"}                    (issue #212: re-send the hello line below;
+//        read-only, no ack, no seq bump. Additive: proto stays 2, and older
+//        proto-2 firmware ignores the unknown command)
 //   any command may carry an optional integer "id" (issue #137), e.g.
 //   {"cmd":"pan","angle":90,"id":7}; the ESP echoes it in that command's reply
 //
