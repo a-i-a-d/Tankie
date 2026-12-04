@@ -319,7 +319,18 @@ Needs LocalAI (section 1) and `tankie-brain` active (section 3).
   ```
   Expected: `brain starting (vlm=... reflex_hz=10 deliberate_hz=1 ...)` near the start. Then
   `deliberate: VLM says: ...` lines, and the tank moves at no more than the `auto_profile` limit (40).
+  The motion comes in **pulses**: after each VLM decision the tank drives for at most
+  `pending_drive_ttl_s` (2 s), then idles until the next decision (a VLM call takes several seconds).
+  This is intended: it never drives on a stale decision.
   If it fails: no `VLM says` lines. Grep the log for `VLM call failed`, then check LocalAI in section 1.
+- [ ] **(optional) Tune the AI timing.** If the pulses feel too short, raise **Brain › pending_drive_ttl_s**
+  in the Config tab and restart `tankie-brain`. If the brain often skips decisions, check
+  `liveness.frame_frozen_s` in `brain_cli state` while driving: if it often exceeds 2.5 s, raise
+  `deliberate_max_frame_age_s` (keep it below `grab_stale_after_s`, 3.0). Dropped late decisions show as
+  `decision too old (N s)` under **Last VLM decision**.
+- [ ] **Camera dropout stops the AI.** While the brain drives, stop the camera: `sudo systemctl stop mediamtx`.
+  Expected: the tank stops within a few seconds and does **not** resume the old drive when you start
+  mediamtx again (`sudo systemctl start mediamtx`). It drives again only after a fresh VLM decision.
 - [ ] **STOP is the kill switch.** Press **STOP** while the brain drives.
   Expected: the tank stops, **Modes › Drive** switches to Human, and the task is cancelled
   (the default `human_mode_task: cancel`). The brain logs `brain: drive switched to human; task cancelled`.
