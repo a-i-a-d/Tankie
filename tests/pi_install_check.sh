@@ -8,7 +8,10 @@
 #      the old /opt/mediamtx location;
 #   2. the tankie-serial.service template only references system paths;
 #   3. the serial-bridge config uses installed system paths;
-#   4. the installers target the installed system locations.
+#   4. the installers target the installed system locations;
+#   5. mediamtx.service ExecStart matches the binary setup.sh installs;
+#   6. the AI brain unit/installer (#191): paths, package source, exec bits,
+#      and a dry run of setup-brain.sh against a temp DESTDIR.
 #
 # Fails (exit 1) on any violation.
 set -euo pipefail
@@ -95,4 +98,113 @@ if [ "${exec_bin}" != "${setup_bin}" ]; then
 fi
 ok "mediamtx.service ExecStart binary matches setup.sh BIN (${setup_bin})"
 
-echo "[pi_install_check] all checks passed (issue #53)"
+# --- 6. AI brain service + installer (issue #191) ------------------------------
+BRAIN_UNIT=raspberry_pi/brain/tankie-brain.service
+BRAIN_SETUP=raspberry_pi/brain/setup-brain.sh
+[ -f "${BRAIN_UNIT}" ] || fail "${BRAIN_UNIT} is missing"
+[ -f "${BRAIN_SETUP}" ] || fail "${BRAIN_SETUP} is missing"
+[ -f raspberry_pi/conf/brain.yaml ] || fail "raspberry_pi/conf/brain.yaml (installed to /etc/tankie) is missing"
+
+if [ "$(grep -c '^ExecStart=' "${BRAIN_UNIT}")" -ne 1 ]; then
+  fail "tankie-brain.service must have exactly one ExecStart= line"
+fi
+grep -q '^ExecStart=/usr/local/lib/tankie/venv/bin/python -m brain$' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service ExecStart must run the installed venv: /usr/local/lib/tankie/venv/bin/python -m brain"
+grep -q '^WorkingDirectory=/usr/local/lib/tankie$' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service WorkingDirectory must be /usr/local/lib/tankie (parent of the brain package)"
+grep -q '^Environment=TANKIE_BRAIN_CONFIG=/etc/tankie/brain.yaml$' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service must set TANKIE_BRAIN_CONFIG=/etc/tankie/brain.yaml"
+grep -q '^Restart=always$' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service must have Restart=always"
+grep -q '^After=.*tankie-serial.service' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service must start After=tankie-serial.service"
+grep -q '^Wants=.*tankie-serial.service' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service must Wants=tankie-serial.service"
+grep -q '^After=.*network-online.target' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service must start After=network-online.target (LocalAI)"
+grep -q '^User=pi$' "${BRAIN_UNIT}" && grep -q '^Group=pi$' "${BRAIN_UNIT}" \
+  || fail "tankie-brain.service must run as User=pi Group=pi (same as tankie-serial)"
+ok "tankie-brain.service has the required directives and installed paths"
+
+# The installer must write the venv, package, config and unit at the paths
+# the unit refers to, and must never pip-install into the system Python (PEP 668).
+grep -q 'LIB_DIR="${DESTDIR}/usr/local/lib/tankie"' "${BRAIN_SETUP}" \
+  && grep -q 'VENV_DIR="${LIB_DIR}/venv"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must create the venv under /usr/local/lib/tankie/venv"
+grep -q 'PKG_DST="${LIB_DIR}/brain"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must install the package to /usr/local/lib/tankie/brain"
+grep -q 'BRAIN_CONF="${DESTDIR}/etc/tankie/brain.yaml"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must handle /etc/tankie/brain.yaml"
+grep -q 'BRAIN_UNIT="${DESTDIR}/etc/systemd/system/tankie-brain.service"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must install /etc/systemd/system/tankie-brain.service"
+
+# The package is the installer's own directory (#191 review): PKG_SRC pointing at
+# a subdirectory made every install die on the __main__.py guard.
+[ -f raspberry_pi/brain/__main__.py ] \
+  || fail "raspberry_pi/brain/__main__.py is missing (the brain package entry point)"
+grep -qx 'PKG_SRC="${SCRIPT_DIR}"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must set PKG_SRC=\"\${SCRIPT_DIR}\" (the package is its own directory)"
+ok "brain package has __main__.py and setup-brain.sh copies its own directory"
+
+# The installers are executed directly by setup.sh, so they must be executable
+# on disk and in the git index (a 100644 entry fails with exit 126 under set -e).
+for f in raspberry_pi/setup.sh raspberry_pi/serial_bridge/setup-serial.sh "${BRAIN_SETUP}"; do
+  [ -x "${f}" ] || fail "${f} must be executable (chmod +x)"
+done
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  for f in raspberry_pi/setup.sh raspberry_pi/serial_bridge/setup-serial.sh "${BRAIN_SETUP}"; do
+    mode="$(git ls-files -s -- "${f}" | awk '{print $1}')"
+    if [ -z "${mode}" ]; then
+      ok "${f} is not tracked yet: git index mode not checked"
+    elif [ "${mode}" != "100755" ]; then
+      fail "${f} is mode ${mode} in the git index; stage it executable: git update-index --chmod=+x ${f}"
+    fi
+  done
+else
+  ok "not a git checkout: git index mode check skipped"
+fi
+ok "installer scripts are executable on disk (and in the git index when tracked)"
+grep -q 'python3 -m venv' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must install deps into a venv (python3 -m venv)"
+if grep -E 'pip3? install' "${BRAIN_SETUP}" | grep -v -e 'VENV' -e '\${VENV_DIR}' | grep -q .; then
+  fail "setup-brain.sh must only pip-install into the venv (PEP 668)"
+fi
+if grep -q -e 'break-system-packages' -e '--user' "${BRAIN_SETUP}"; then
+  fail "setup-brain.sh must not use --break-system-packages or pip --user"
+fi
+ok "setup-brain.sh installs to the venv, package, config and unit paths used by the unit"
+
+# Idempotency: the config is only written when absent, unless --reset-config,
+# and that path makes exactly one backup. The venv is created only when missing.
+grep -q 'if \[ ! -f "${BRAIN_CONF}" \]; then' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must install the config only when it is absent"
+grep -q -- '--reset-config' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must accept --reset-config"
+grep -q 'if \[ ! -x "${VENV_DIR}/bin/python" \]; then' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must create the venv only when it is missing"
+[ "$(grep -c 'cp "${BRAIN_CONF}"' "${BRAIN_SETUP}")" -eq 1 ] \
+  || fail "setup-brain.sh must back up the brain config exactly once"
+grep -q 'set -euo pipefail' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must use set -euo pipefail"
+grep -q 'systemctl enable "${UNIT_NAME}"' "${BRAIN_SETUP}" \
+  || fail "setup-brain.sh must enable tankie-brain.service"
+ok "setup-brain.sh is idempotent (config kept unless --reset-config, single backup)"
+
+# setup.sh calls the brain installer like the serial bridge, forwards
+# --reset-config, and does not back up the brain config itself (#176).
+grep -q 'BRAIN_SETUP="${SCRIPT_DIR}/brain/setup-brain.sh"' "${setup_sh}" \
+  || fail "setup.sh must reference brain/setup-brain.sh"
+grep -q '"${BRAIN_SETUP}" "${BRAIN_SETUP_ARGS\[@\]}"' "${setup_sh}" \
+  || fail "setup.sh must run setup-brain.sh with BRAIN_SETUP_ARGS"
+grep -q 'BRAIN_SETUP_ARGS+=("--reset-config")' "${setup_sh}" \
+  || fail "setup.sh must forward --reset-config to setup-brain.sh"
+if grep -q 'cp .*brain\.yaml' "${setup_sh}"; then
+  fail "setup.sh must not back up brain.yaml itself (setup-brain.sh does it once)"
+fi
+ok "setup.sh calls setup-brain.sh and forwards --reset-config"
+
+# Execute the brain installer against a temp DESTDIR (stubbed systemctl/curl/venv).
+bash tests/pi_brain_install_dryrun.sh || fail "AI brain installer dry run failed"
+ok "setup-brain.sh dry run (two runs, temp DESTDIR) passed"
+
+echo "[pi_install_check] all checks passed (issues #53, #191)"

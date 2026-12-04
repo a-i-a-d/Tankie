@@ -32,10 +32,15 @@
 # config -> /etc/tankie/serial_bridge.yaml, unit -> /etc/systemd/system) so the
 # runtime never depends on where the repo checkout lives.
 #
+# And (issue #191) it installs the AI brain (python3 -m brain) as
+# tankie-brain.service via brain/setup-brain.sh: package + venv under
+# /usr/local/lib/tankie, config -> /etc/tankie/brain.yaml (kept if present).
+#
 # Usage:
 #   sudo bash setup.sh
 #   sudo bash setup.sh --reset-config   # also replaces /etc/tankie/serial_bridge.yaml
-#                                       # (backing up the current file, MMDDhhmm)
+#                                       # and /etc/tankie/brain.yaml (each backed up,
+#                                       # timestamped)
 #
 # The script is idempotent — safe to re-run to re-apply the configuration.
 # ---------------------------------------------------------------------------
@@ -103,12 +108,20 @@ SRC_ESP_FLASH_OTA_TEST="${SCRIPT_DIR}/../tests/manual/flash_ota_test.sh"
 SRC_SERIAL_YAML="${SCRIPT_DIR}/conf/serial_bridge.yaml"
 SER_SETUP="${SCRIPT_DIR}/serial_bridge/setup-serial.sh"
 
-# Forward --reset-config (if the caller passed it) into the serial-bridge install.
+# Brain install locations (issue #191): package + venv under /usr/local/lib/tankie
+# (shared with the serial bridge), config in /etc/tankie/brain.yaml.
+TANKIE_BRAIN_UNIT="/etc/systemd/system/tankie-brain.service"
+BRAIN_SETUP="${SCRIPT_DIR}/brain/setup-brain.sh"
+
+# Forward --reset-config (if the caller passed it) into the serial-bridge and
+# brain installs. The brain config is backed up only by setup-brain.sh; the
+# serial config is handled by setup-serial.sh and section 8c (see #176).
 SER_SETUP_ARGS=()
+BRAIN_SETUP_ARGS=()
 RESET_CONFIG=0
 for arg in "$@"; do
   case "${arg}" in
-    --reset-config) SER_SETUP_ARGS+=("--reset-config"); RESET_CONFIG=1 ;;
+    --reset-config) SER_SETUP_ARGS+=("--reset-config"); BRAIN_SETUP_ARGS+=("--reset-config"); RESET_CONFIG=1 ;;
     *) : ;;
   esac
 done
@@ -365,6 +378,23 @@ else
   fi
 fi
 
+# --- 8d. install the AI brain (issue #191) ----------------------------------
+# The brain (python3 -m brain) as tankie-brain.service: package and venv under
+# /usr/local/lib/tankie, config /etc/tankie/brain.yaml (kept unless
+# --reset-config). It is enabled, and started only when the bridge is active
+# and LocalAI answers (see setup-brain.sh).
+log "Installing the AI brain (issue #191) …"
+# The brain is optional: a failure (offline pip, missing wheel, full disk) warns
+# and the rest of setup.sh still runs. Step 9 reports the result.
+BRAIN_INSTALLED=0
+if [ ! -f "${BRAIN_SETUP}" ]; then
+  warn "setup-brain.sh not found: ${BRAIN_SETUP} — AI brain not installed"
+elif bash "${BRAIN_SETUP}" "${BRAIN_SETUP_ARGS[@]}"; then
+  BRAIN_INSTALLED=1
+else
+  warn "AI brain install failed — re-run: sudo bash ${BRAIN_SETUP}"
+fi
+
 # --- 9. verify -------------------------------------------------------------
 log "Verifying installation..."
 "${BIN}" --version | head -1
@@ -393,6 +423,14 @@ if ls -d "${HOME}"/.arduino15/packages/esp8266/tools/mklittlefs/*/mklittlefs >/d
   log "esp8266 core + mklittlefs present (LittleFS data partition build ready)"
 else
   warn "esp8266 core / mklittlefs not found — the LittleFS data partition build will be skipped until you run: arduino-cli core install esp8266:esp8266"
+fi
+
+# AI brain verify (issue #191): reports "not installed" when the brain step
+# failed, even if some of its files are already on disk.
+if [ "${BRAIN_INSTALLED}" -eq 1 ] && [ -f "${TANKIE_BRAIN_UNIT}" ] && [ -f "${TANKIE_SER_DIR}/brain/__main__.py" ] && [ -x "${TANKIE_SER_DIR}/venv/bin/python" ]; then
+  log "AI brain installed: ${TANKIE_BRAIN_UNIT} (package ${TANKIE_SER_DIR}/brain, venv ${TANKIE_SER_DIR}/venv)"
+else
+  warn "AI brain NOT installed (or failed) — re-run: sudo bash ${BRAIN_SETUP}"
 fi
 
 # Serial bridge verify (issue #53)
@@ -433,6 +471,9 @@ Next steps / how to use:
   * Drive the tank         :  tankie-serial drive --speed 50 --steer 0
   * Show bridge state      :  tankie-serial state
   * Stop the motors        :  tankie-serial stop
+  * AI brain status        :  systemctl status tankie-brain
+  * AI brain logs          :  journalctl -u tankie-brain -f
+  * AI brain restart       :  systemctl restart tankie-brain  (after editing /etc/tankie/brain.yaml)
 
 Note: if you just enabled the camera for the first time, reboot once so the
       camera driver loads and /dev/video0 appears.

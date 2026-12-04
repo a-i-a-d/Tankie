@@ -6,7 +6,9 @@ Single config source (D10/D19), mirroring the #16 pattern re-landed in PR
     1. environment variable   (TANKIE_LOCALAI_BASE_URL / TANKIE_VLM_MODEL /
                                TANKIE_CAM_URL)
     2. brain.yaml             (raspberry_pi/conf/brain.yaml — the one file
-                               an operator edits)
+                               an operator edits; on the Pi the systemd unit
+                               points at /etc/tankie/brain.yaml through
+                               TANKIE_BRAIN_CONFIG, issue #191)
     3. built-in defaults      (the values in this module)
 
 The brain never crashes on config: a missing file, a corrupt file, or a
@@ -274,14 +276,16 @@ def _coerce_block_classes(value) -> tuple:
 def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -> BrainConfig:
     """Resolve the brain config.
 
-    ``path`` is the brain.yaml to read (defaults to the repo-relative one).
+    ``path`` is the brain.yaml to read. When omitted, ``TANKIE_BRAIN_CONFIG``
+    (issue #191: the systemd unit sets it to /etc/tankie/brain.yaml) is used,
+    else the repo-relative one.
     ``env`` is the environment mapping for overrides (defaults to
     ``os.environ``; inject a dict in tests to avoid touching the real env).
     """
     if env is None:
         env = os.environ
     if path is None:
-        path = default_config_path()
+        path = env.get("TANKIE_BRAIN_CONFIG") or default_config_path()
     data = _read_yaml(Path(path))
 
     base = BrainConfig()  # 3) built-in defaults

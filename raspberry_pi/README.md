@@ -14,7 +14,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 
 | File | Purpose |
 |------|---------|
-| `setup.sh` | Idempotent installer. Downloads the pinned, self-contained `mediamtx` binary (now in `/usr/local/mediamtx`, config in `/etc/tankie/`), enables the CSI camera, and installs the streaming stack **plus the serial-bridge stack** system-wide (daemon, CLI, config, unit — no repo checkout needed at runtime). Run with `sudo bash setup.sh` (add `--reset-config` to also replace `/etc/tankie/serial_bridge.yaml`, backing up the current file, MMDDhhmm). |
+| `setup.sh` | Idempotent installer. Downloads the pinned, self-contained `mediamtx` binary (now in `/usr/local/mediamtx`, config in `/etc/tankie/`), enables the CSI camera, and installs the streaming stack **plus the serial-bridge stack and the AI brain service** system-wide (daemon, CLI, config, unit — no repo checkout needed at runtime). Run with `sudo bash setup.sh` (add `--reset-config` to also replace `/etc/tankie/serial_bridge.yaml` and `/etc/tankie/brain.yaml`, backing up the current files with a timestamp suffix). |
 | `build.sh` | Build the ESP8266 (D1 Mini) firmware **and the LittleFS data partition** with arduino-cli (esp8266 core) → `tankie.ino.bin` + `tankie.ino.data.bin`. Run with `bash build.sh`. |
 | `flash_serial.sh` | Build (via `build.sh`) + flash the firmware **and the LittleFS data partition** + boot-verify the ESP8266 (D1 Mini) over USB (CH340 → `/dev/ttyUSB0`). Run with `bash flash_serial.sh`. |
 | `flash_ota.sh` | Flash the ESP8266 **over the air** (ElegantOTA over WiFi) — firmware + (by default) the LittleFS data partition. Run with `bash flash_ota.sh`. |
@@ -24,7 +24,9 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `conf/mediamtx.yml` | The mediamtx configuration: two on-demand streams from the one camera (`cam` 1080p30 for humans, `cam_low` 480p15 for the AI). |
 | `conf/serial_bridge.yaml` | Serial-bridge configuration (serial_port, baud, keepalive_ms, ack_timeout_ms, state_file, socket_path, stream_port, stream_path). Auto-discovered by `bridge.py` / `tankie-serial` as: `--config` wins, then the installed `/etc/tankie/serial_bridge.yaml`, then the checkout-relative `conf/` (dev execution). |
 | `brain/` | The AI brain package (issue #72, Phase 1 T1): the Pydantic contract every later task speaks in (`schemas.py`), the single-config-source loader (`config.py`), and `requirements.txt`. Phase 1 is scaffolding only — the reflex/deliberation loops land in Phase 2 (issue #69). |
-| `conf/brain.yaml` | The brain's single config source (LocalAI URL/key, models, loop rates, camera, bridge, data log, `auto_profile`, timeouts). Precedence: env var > this file > built-in defaults (`brain/config.py`). |
+| `conf/brain.yaml` | The brain's single config source (LocalAI URL/key, models, loop rates, camera, bridge, data log, `auto_profile`, timeouts). Installed to `/etc/tankie/brain.yaml` by `brain/setup-brain.sh`. Precedence: env var > this file > built-in defaults (`brain/config.py`). |
+| `brain/setup-brain.sh` | Idempotent installer for the brain service (issue #191), called by `setup.sh`: venv + deps, package copy, config (kept unless `--reset-config`), unit. See [AI brain service](#ai-brain-service-issue-191). |
+| `brain/tankie-brain.service` | systemd unit that runs `python3 -m brain` (`Restart=always`, user `pi`, after the serial bridge). |
 | `tests/brain/` | The brain test suite (issue #75, T4): 81 offline tests covering the schemas, the LocalAI client (mocked), and the frame grabber (fake source). Guarded by the `brain-tests` CI job. Run locally: `pip install -r raspberry_pi/brain/requirements.txt && bash tests/run_brain_tests.sh`. |
 | `mediamtx.service` | systemd unit that runs `mediamtx` (as root) and keeps it alive (WorkingDirectory `/usr/local/mediamtx`, config `/etc/tankie/mediamtx.yml`).|
 | `wlan0-watchdog.service` | One-shot recovery unit: if `wlan0` is missing, reloads the `brcmfmac` driver (unloads `brcmfmac_wcc` first, then `brcmfmac`, then reloads; fallback: restarts NetworkManager; last resort: reboots after 3 consecutive failed ticks). |
@@ -82,6 +84,40 @@ driver loads and `/dev/video0` appears.
   **≥ v1.19.2**. We pin **v1.21.1** in `setup.sh` (SHA256-verified).
 - **On-demand + hardware encode** keeps the single A35-core-class Pi cool and
   the 2.4 GHz WiFi link free when nobody is watching.
+
+## AI brain service (issue #191)
+
+The brain (`python3 -m brain`: reflex and deliberation loops) runs as
+`tankie-brain.service`, installed by `setup.sh` through `brain/setup-brain.sh`:
+
+- Package: `/usr/local/lib/tankie/brain/`. Python deps: a venv at
+  `/usr/local/lib/tankie/venv/` (Raspberry Pi OS blocks system-wide pip, PEP 668).
+- Config: `/etc/tankie/brain.yaml`, read through `TANKIE_BRAIN_CONFIG`. An
+  existing file is never overwritten. `sudo bash setup.sh --reset-config` (or
+  `setup-brain.sh --reset-config`) replaces it and keeps a backup named
+  `brain.yaml.MMDDhhmmss`.
+- State and data: `/var/lib/tankie/` (`state.json`, `task.json`) and
+  `/var/lib/tankie/brain/` (data log). Owned by `pi`.
+- The unit runs as `pi` and starts after `tankie-serial.service`. It is always
+  restarted when it exits.
+
+`setup.sh` enables the service. It starts the brain only when the brain package
+imports, `tankie-serial` is active and LocalAI answers `GET <localai_base_url>/models`
+(3 s timeout). Otherwise it prints a warning, and the service starts at the next
+boot once the prerequisites are met.
+
+```bash
+sudo systemctl start tankie-brain        # start
+sudo systemctl stop tankie-brain         # stop (the brain sends a final drive 0 0)
+sudo systemctl restart tankie-brain      # restart: needed after any /etc/tankie/brain.yaml change
+systemctl status tankie-brain            # status
+journalctl -u tankie-brain -f            # live logs
+journalctl -u tankie-brain -n 100        # last 100 lines
+sudo systemctl disable --now tankie-brain   # keep it from starting at boot
+```
+
+To run the brain CLI (`brain_cli`) against the installed config, export
+`TANKIE_BRAIN_CONFIG=/etc/tankie/brain.yaml` first.
 
 ## WiFi watchdog
 
