@@ -320,6 +320,16 @@ install -m 0755 "${SRC_ESP_FLASH_OTA_TEST}" "${ESP_FLASH_OTA_TEST_SCRIPT}"
 # which is /usr/local/bin — so point them at the canonical checkout.
 # Existing env files are preserved (idempotent re-runs).
 mkdir -p /var/lib/tankie/flash "$(dirname "${ESP_ENV}")"
+# flash.env is sourced as root by the flash scripts (#199 follow-up), so only a
+# root-owned regular file may sit there. A symlink is a planted name: remove the
+# name (not its target) and write our own file. Anything else odd: stop.
+if [ -L "${ESP_ENV}" ]; then
+  warn "removing symlink ${ESP_ENV}: only a root-owned regular file may be sourced as root"
+  rm -f -- "${ESP_ENV}"
+fi
+if [ -e "${ESP_ENV}" ] && { [ ! -f "${ESP_ENV}" ] || [ "$(stat -c %u "${ESP_ENV}")" != 0 ]; }; then
+  die "${ESP_ENV} exists but is not a root-owned regular file; remove it and re-run setup.sh"
+fi
 if [ ! -f "${ESP_ENV}" ]; then
   # Prefer the checkout this setup.sh was run from, then common locations.
   if [ -f "${SCRIPT_DIR}/../tankie/tankie.ino" ]; then
@@ -332,12 +342,15 @@ if [ ! -f "${ESP_ENV}" ]; then
     CHECKOUT=/opt/tankie
     warn "No Tankie checkout found — adjust TANKIE_SKETCH_DIR in ${ESP_ENV} once you clone the repo"
   fi
-  cat > "${ESP_ENV}" <<ENVEOF
+  # Written by root into a root-made temp file, then renamed into place.
+  ESP_ENV_TMP="$(mktemp "${ESP_ENV}.XXXXXX")"
+  cat > "${ESP_ENV_TMP}" <<ENVEOF
 # Tankie ESP8266 build/flash overrides (sourced by tankie-build / tankie-flash)
 TANKIE_SKETCH_DIR=${CHECKOUT}/tankie
 TANKIE_FLASH_DIR=/var/lib/tankie/flash
 ENVEOF
-  chmod 0644 "${ESP_ENV}"
+  chmod 0644 "${ESP_ENV_TMP}"
+  mv -f -- "${ESP_ENV_TMP}" "${ESP_ENV}"
   log "ESP8266 env written: ${ESP_ENV} (TANKIE_SKETCH_DIR=${CHECKOUT}/tankie)"
 else
   log "ESP8266 env already present: ${ESP_ENV} (left untouched)"
@@ -358,13 +371,13 @@ fi
 # /etc/tankie is the runtime home for all Pi config (issue #53): the template
 # from the checkout is installed only if the file is missing, so admin edits
 # (auto_profile tuning, port changes) survive a re-run. --reset-config is the
-# escape hatch: when forwarded, the existing file is backed up (MMDDhhmm) and
-# the template replaces it.
+# escape hatch: when forwarded, the existing file is backed up (under an
+# unpredictable name, see the backup lines below) and the template replaces it.
 if [ "${RESET_CONFIG}" -eq 1 ]; then
   if [ -f "${TANKIE_SER_CONF}" ]; then
-    BACKUP="${TANKIE_SER_CONF}.$(date +%m%d%H%M)"
-    cp "${TANKIE_SER_CONF}" "${BACKUP}"
-    chmod 0644 "${BACKUP}"
+    BACKUP="$(mktemp "${TANKIE_SER_CONF}.bak.XXXXXX")"   # O_EXCL, root: no predictable name
+    cp -P --remove-destination -- "${TANKIE_SER_CONF}" "${BACKUP}"   # -P: copy a symlink as a link, never its target
+    if [ -f "${BACKUP}" ] && [ ! -L "${BACKUP}" ]; then chmod 0644 -- "${BACKUP}"; fi
     log "  serial-bridge config backed up to ${BACKUP}"
   fi
   log "Installing serial-bridge configuration to ${TANKIE_SER_CONF} (reset requested)"
@@ -377,6 +390,10 @@ else
     log "Serial-bridge configuration already present at ${TANKIE_SER_CONF} (left untouched — pass --reset-config to replace it)"
   fi
 fi
+# The config tab (#199) saves this file as the bridge's user: give it that owner,
+# the same as setup-serial.sh does. Only this file: mediamtx.yml and flash.env stay root's.
+chown "${TANKIE_SER_RUN_USER}:${TANKIE_SER_RUN_USER}" "${TANKIE_SER_CONF}" \
+  || warn "could not give ${TANKIE_SER_CONF} to ${TANKIE_SER_RUN_USER} (the config tab cannot save it)"
 
 # --- 8d. install the AI brain (issue #191) ----------------------------------
 # The brain (python3 -m brain) as tankie-brain.service: package and venv under

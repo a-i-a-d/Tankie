@@ -64,7 +64,9 @@ command_timeout_ms_human: 500
 #                    Invalid values fall back to false, with a warning.
 #
 # The modes and maintenance can be changed at runtime by the UI (socket
-# commands `control` and `maintenance`). Until the Pi UI exists (#198), change
+# commands `control` and `maintenance`). The Pi UI's Config tab (#199) edits
+# control_start and maintenance_start in this file (they apply at the next bridge
+# start). Otherwise change
 # them here and restart the bridge. Every drive-mode change stops the tank.
 # A stop while drive mode is ai is the kill switch: it stops the tank and
 # switches drive mode to human. It comes from the UI, or from the CLI while

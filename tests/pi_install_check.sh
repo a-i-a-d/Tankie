@@ -188,7 +188,7 @@ grep -q -- '--reset-config' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must accept --reset-config"
 grep -q 'if \[ ! -x "${VENV_DIR}/bin/python" \]; then' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must create the venv only when it is missing"
-[ "$(grep -c 'cp "${BRAIN_CONF}"' "${BRAIN_SETUP}")" -eq 1 ] \
+[ "$(grep -c 'cp -P --remove-destination -- "${BRAIN_CONF}"' "${BRAIN_SETUP}")" -eq 1 ] \
   || fail "setup-brain.sh must back up the brain config exactly once"
 grep -q 'set -euo pipefail' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must use set -euo pipefail"
@@ -313,5 +313,151 @@ grep -q 'sd_notify("STOPPING=1")' "${BRIDGE_PY}" \
   || fail "bridge.py must send STOPPING=1 from stop()"
 ok "bridge.py sends READY=1 and STOPPING=1 through sd_notify"
 
-echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197)"
+# --- 10. config-tab permissions (#199, follow-up #219) ----------------------
+# The UI (user pi) saves brain.yaml, serial_bridge.yaml and ui.yaml. /etc/tankie
+# is root:pi 1775 (sticky) so only the owner of a file can replace it. Root-only
+# files there (mediamtx.yml, flash.env, backups) must never go to pi.
+INSTALLERS=(raspberry_pi/brain/setup-brain.sh raspberry_pi/serial_bridge/setup-serial.sh raspberry_pi/ui/setup-ui.sh)
+extract_helper() { sed -n '/^share_config_with_ui() {/,/^}/p' "$1"; }
+ref_helper="$(extract_helper "${INSTALLERS[0]}")"
+[ -n "${ref_helper}" ] || fail "setup-brain.sh must define share_config_with_ui"
+for f in "${INSTALLERS[@]}"; do
+  [ "$(extract_helper "$f")" = "${ref_helper}" ] \
+    || fail "$f: share_config_with_ui differs from setup-brain.sh (keep the three copies identical)"
+done
+ok "share_config_with_ui is defined identically in the three installers"
+
+grep -qF 'chmod 1775 "${dir}"' <<<"${ref_helper}" \
+  || fail "share_config_with_ui must make /etc/tankie sticky (chmod 1775)"
+grep -qF 'chown "${RUN_USER}:${RUN_USER}" "${file}"' <<<"${ref_helper}" \
+  || fail "share_config_with_ui must hand each editable file to RUN_USER"
+ok "share_config_with_ui sets the sticky dir 1775 and gives files to RUN_USER"
+
+grep -qE '^share_config_with_ui 0644 "\$\{BRAIN_CONF\}" \|\| exit 1$' raspberry_pi/brain/setup-brain.sh \
+  || fail "setup-brain.sh must call: share_config_with_ui 0644 \"\${BRAIN_CONF}\" || exit 1"
+grep -qE '^share_config_with_ui 0644 "\$\{SER_CONF\}" \|\| exit 1$' raspberry_pi/serial_bridge/setup-serial.sh \
+  || fail "setup-serial.sh must call: share_config_with_ui 0644 \"\${SER_CONF}\" || exit 1"
+grep -qE '^share_config_with_ui 0600 "\$\{UI_CONF\}" \|\| exit 1$' raspberry_pi/ui/setup-ui.sh \
+  || fail "setup-ui.sh must call: share_config_with_ui 0600 \"\${UI_CONF}\" || exit 1"
+ok "each installer hands its editable file to the UI user (brain/bridge 0644, ui 0600)"
+
+if grep -nE 'share_config_with_ui' "${INSTALLERS[@]}" "${setup_sh}" | grep -E 'mediamtx|flash\.env|ESP_ENV'; then
+  fail "a root-only file in /etc/tankie is handed to the UI user (see above)"
+fi
+if grep -nE 'chown|chgrp' "${setup_sh}" "${INSTALLERS[@]}" | grep -E 'ESP_ENV|mediamtx|flash\.env|\$\{CONF\}'; then
+  fail "an installer changes the owner of a root-only /etc/tankie file (see above)"
+fi
+grep -qE '^chown "\$\{TANKIE_SER_RUN_USER\}:\$\{TANKIE_SER_RUN_USER\}" "\$\{TANKIE_SER_CONF\}"' "${setup_sh}" \
+  || fail "setup.sh --reset-config path must give serial_bridge.yaml to the bridge user"
+ok "root-only files (mediamtx.yml, flash.env) are never handed to pi"
+
+grep -qF 'install -m 0600 -o "${RUN_USER}" -g "${RUN_USER}"' raspberry_pi/ui/setup-ui.sh \
+  || fail "setup-ui.sh must install ui.yaml owned by RUN_USER with mode 0600"
+grep -qE 'getent group "\$\{RUN_USER\}".*die' raspberry_pi/ui/setup-ui.sh \
+  || fail "setup-ui.sh must stop with an error when the RUN_USER group is missing"
+ok "setup-ui.sh installs ui.yaml 0600 owned by pi and stops when the pi group is missing"
+
+# Run the real helper as the current user (what the brain dry run does): it must
+# set the dir sticky 1775, hand the file over and keep its mode; a second run is a no-op.
+tmpd="$(mktemp -d "${TMPDIR:-/tmp}/tankie-perm.XXXXXX")"
+mkdir "${tmpd}/etc"
+printf 'reflex_hz: 10\n' > "${tmpd}/etc/brain.yaml"
+printf 'other: 1\n' > "${tmpd}/etc/mediamtx.yml"
+chmod 0600 "${tmpd}/etc/brain.yaml"
+(
+  RUN_USER="$(id -un)"
+  warn() { echo "warn: $*" >&2; }
+  eval "${ref_helper}"
+  share_config_with_ui 0644 "${tmpd}/etc/brain.yaml" || exit 1
+  share_config_with_ui 0644 "${tmpd}/etc/brain.yaml" || exit 1
+) || { rm -rf "${tmpd}"; fail "share_config_with_ui failed when run as $(id -un)"; }
+[ "$(stat -c '%a' "${tmpd}/etc")" = "1775" ] || { rm -rf "${tmpd}"; fail "/etc/tankie must be mode 1775 after the helper"; }
+[ "$(stat -c '%a' "${tmpd}/etc/brain.yaml")" = "644" ] || { rm -rf "${tmpd}"; fail "brain.yaml must be mode 0644"; }
+[ "$(stat -c '%U' "${tmpd}/etc/brain.yaml")" = "$(id -un)" ] || { rm -rf "${tmpd}"; fail "brain.yaml must be owned by RUN_USER"; }
+rm -rf "${tmpd}"
+ok "the helper sets 1775 on the dir and 0644 pi-owned on the file (idempotent, as $(id -un))"
+
+# --- 11. root-run writes into /etc/tankie (#199 follow-up) -------------------
+# pi can create new names in /etc/tankie (the dir is sticky, not closed). Anything
+# root writes or reads there by a predictable name can be planted: backups and
+# flash.env must never follow such a name.
+BACKUP_WRITERS=(raspberry_pi/setup.sh raspberry_pi/serial_bridge/setup-serial.sh raspberry_pi/brain/setup-brain.sh)
+for f in "${BACKUP_WRITERS[@]}"; do
+  if grep -nE 'BACKUP=.*date' "$f"; then
+    fail "$f: backup name is predictable (date); use mktemp (see above)"
+  fi
+  if grep -nE '^[[:space:]]*cp ' "$f" | grep -i 'backup' | grep -v 'remove-destination'; then
+    fail "$f: plain cp into a backup name; use cp -P --remove-destination after mktemp"
+  fi
+  grep -qE 'BACKUP="\$\(mktemp "\$\{[A-Z_]+\}\.bak\.XXXXXX"\)"' "$f" \
+    || fail "$f: the backup name must come from mktemp (root creates it, O_EXCL)"
+  grep -qF 'cp -P --remove-destination -- "${' "$f" \
+    || fail "$f: backup copy must be cp -P --remove-destination (never follow a link)"
+done
+ok "backups in setup.sh, setup-serial.sh and setup-brain.sh are made with mktemp and cp -P"
+
+if grep -nE 'cp .*BACKUP|cat .*BACKUP' raspberry_pi/ui/setup-ui.sh >/dev/null; then
+  fail "setup-ui.sh must not back up into /etc/tankie by a predictable name"
+fi
+
+# flash.env: refuse a symlink, and write it through a root temp file + mv.
+grep -qF 'if [ -L "${ESP_ENV}" ]; then' "${setup_sh}" \
+  || fail "setup.sh must check flash.env for a symlink before writing it"
+grep -qF 'ESP_ENV_TMP="$(mktemp "${ESP_ENV}.XXXXXX")"' "${setup_sh}" \
+  || fail "setup.sh must write flash.env through a mktemp file"
+grep -qF 'mv -f -- "${ESP_ENV_TMP}" "${ESP_ENV}"' "${setup_sh}" \
+  || fail "setup.sh must rename the flash.env temp file into place"
+if grep -qE 'cat > "\$\{ESP_ENV\}"' "${setup_sh}"; then
+  fail "setup.sh must not write flash.env by name (cat > through a planted link)"
+fi
+link_line="$(grep -nF 'if [ -L "${ESP_ENV}" ]; then' "${setup_sh}" | head -1 | cut -d: -f1)"
+write_line="$(grep -nF 'mv -f -- "${ESP_ENV_TMP}"' "${setup_sh}" | head -1 | cut -d: -f1)"
+[ "${link_line}" -lt "${write_line}" ] || fail "setup.sh must refuse a symlinked flash.env before writing it"
+ok "setup.sh refuses a symlinked flash.env and writes it through a root temp file"
+
+# flash.env is sourced by four scripts: each uses the same guard function.
+GUARD_SCRIPTS=(raspberry_pi/build.sh raspberry_pi/flash_serial.sh raspberry_pi/flash_ota.sh tests/manual/flash_ota_test.sh)
+extract_guard() { sed -n '/^load_system_flash_env() {/,/^}/p' "$1"; }
+ref_guard="$(extract_guard "${GUARD_SCRIPTS[0]}")"
+[ -n "${ref_guard}" ] || fail "build.sh must define load_system_flash_env"
+for f in "${GUARD_SCRIPTS[@]}"; do
+  [ "$(extract_guard "$f")" = "${ref_guard}" ] \
+    || fail "$f: load_system_flash_env differs from build.sh (keep the copies identical)"
+  if grep -nE '^[[:space:]]*\. /etc/tankie/flash\.env' "$f"; then
+    fail "$f sources /etc/tankie/flash.env directly; use load_system_flash_env"
+  fi
+  grep -qx 'load_system_flash_env' "$f" || fail "$f must call load_system_flash_env"
+done
+grep -qF 'stat -c %u' <<<"${ref_guard}" && grep -qF '[ "${owner}" != 0 ]' <<<"${ref_guard}" \
+  || fail "load_system_flash_env must require an owner of root"
+grep -qF '8#022' <<<"${ref_guard}" || fail "load_system_flash_env must refuse group/world-writable files"
+grep -qF '[ -L "${f}" ]' <<<"${ref_guard}" || fail "load_system_flash_env must refuse symlinks"
+ok "build.sh, flash_serial.sh, flash_ota.sh and the manual test source flash.env only through the owner check"
+
+# Runtime: the guard, extracted from build.sh, run on planted files. Not root here,
+# so a root-owned file cannot be made in this test: the owner case covers "not root".
+gdir="$(mktemp -d "${TMPDIR:-/tmp}/tankie-guard.XXXXXX")"
+printf 'TANKIE_GUARD_MARK=planted\n' > "${gdir}/payload"
+ln -s "${gdir}/payload" "${gdir}/link.env"
+printf 'TANKIE_GUARD_MARK=user\n' > "${gdir}/user.env"
+chmod 0644 "${gdir}/user.env"
+guard_mark() {   # <path> -> prints the marker if the file was sourced, else nothing
+  (
+    unset TANKIE_GUARD_MARK
+    eval "${ref_guard}"
+    load_system_flash_env "$1" 2>/dev/null
+    printf '%s' "${TANKIE_GUARD_MARK:-}"
+  )
+}
+if [ -n "$(guard_mark "${gdir}/link.env")" ]; then rm -rf "${gdir}"; fail "a symlinked flash.env was sourced"; fi
+if [ -n "$(guard_mark "${gdir}/missing.env")" ]; then rm -rf "${gdir}"; fail "a missing flash.env sourced something"; fi
+if [ "$(id -u)" -ne 0 ]; then
+  if [ -n "$(guard_mark "${gdir}/user.env")" ]; then rm -rf "${gdir}"; fail "a flash.env not owned by root was sourced"; fi
+  ok "load_system_flash_env ignores a symlink and a file not owned by root (as $(id -un))"
+else
+  ok "load_system_flash_env ignores a symlink (root run: the not-root-owned case is skipped)"
+fi
+rm -rf "${gdir}"
+
+echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197, #199, #199 follow-up)"
 

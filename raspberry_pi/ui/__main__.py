@@ -57,7 +57,7 @@ def _set_password(args: argparse.Namespace) -> int:
     password = _read_new_password(args.password_stdin)
     write_auth(path, password=password, username=args.username)  # validates both
     print(f"password updated in {path}; restart the UI to apply "
-          "(sudo systemctl restart tankie-ui)")
+          "(sudo systemctl restart tankie-ui), or change it in the Config tab, which applies at once")
     return 0
 
 
@@ -65,6 +65,7 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn  # imported here so `set-password` works without the server stack
 
     from .app import create_app
+    from .settings import SettingsPaths
 
     cfg = load_config(args.config)
     log = logging.getLogger("ui.__main__")
@@ -73,7 +74,9 @@ def _serve(args: argparse.Namespace) -> int:
                     "change it with: python3 -m ui set-password")
     log.info("ui starting on %s:%s (bridge=%s, config=%s)",
              cfg.host, cfg.port, cfg.bridge_socket, cfg.source)
-    uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port,
+    # The config tab (#199) saves the UI file it was started from.
+    paths = SettingsPaths(ui=resolve_config_path(args.config))
+    uvicorn.run(create_app(cfg, settings_paths=paths), host=cfg.host, port=cfg.port,
                 log_level=args.log_level.lower())
     return 0
 

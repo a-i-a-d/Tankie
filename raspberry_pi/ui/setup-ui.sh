@@ -34,11 +34,41 @@ UI_UNIT_SRC="${SCRIPT_DIR}/tankie-ui.service"
 UI_UNIT="/etc/systemd/system/tankie-ui.service"
 UI_SERVICE="tankie-ui.service"
 
+# Config tab (Pi UI, #199): the UI runs as ${RUN_USER} and saves an editable
+# file by writing a temp file in the same directory and renaming it over the
+# target. So ${RUN_USER} needs write access to the directory, and the directory
+# is sticky (1775): ${RUN_USER} can then only replace or remove files it owns.
+# Root-owned files in /etc/tankie (mediamtx.yml, flash.env, backups) stay root
+# and are not writable by ${RUN_USER}. Each editable file is owned by
+# ${RUN_USER}. Idempotent: re-running the installer fixes existing files.
+# TODO(#219): a root helper will replace this; then the UI needs no write access.
+share_config_with_ui() {   # <file mode> <file>
+  local mode="$1" file="$2" dir
+  dir="$(dirname "${file}")"
+  if ! getent group "${RUN_USER}" >/dev/null 2>&1; then
+    warn "group ${RUN_USER} not found: cannot share ${file} with the config tab"
+    return 1
+  fi
+  if ! { chgrp "${RUN_USER}" "${dir}" && chmod 1775 "${dir}"; }; then
+    warn "could not set up ${dir} for the config tab"
+    return 1
+  fi
+  if [ -f "${file}" ]; then
+    if ! { chown "${RUN_USER}:${RUN_USER}" "${file}" && chmod "${mode}" "${file}"; }; then
+      warn "could not hand ${file} to ${RUN_USER}"
+      return 1
+    fi
+  fi
+}
 log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo bash ${0##*/})"
+# The UI service and the config tab run as ${RUN_USER}: without that user and
+# group, ui.yaml would end up unreadable for the service. Fail here, loudly.
+id -u "${RUN_USER}" >/dev/null 2>&1 || die "user ${RUN_USER} does not exist (set TANKIE_USER)"
+getent group "${RUN_USER}" >/dev/null 2>&1 || die "group ${RUN_USER} does not exist: ui.yaml cannot be given to the UI service"
 [ -f "${UI_UNIT_SRC}" ] || die "unit not found: ${UI_UNIT_SRC}"
 [ -f "${UI_CONF_SRC}" ] || die "config template not found: ${UI_CONF_SRC}"
 [ -f "${PI_SRC_DIR}/ui/__main__.py" ] || die "UI package not found in ${PI_SRC_DIR}/ui"
@@ -73,11 +103,14 @@ tar -C "${PI_SRC_DIR}" \
 # --- 3. config (install only if absent) ------------------------------------
 mkdir -p "$(dirname "${UI_CONF}")"
 if [ ! -f "${UI_CONF}" ]; then
-  install -m 0640 -o root -g "${RUN_USER}" "${UI_CONF_SRC}" "${UI_CONF}"
+  install -m 0600 -o "${RUN_USER}" -g "${RUN_USER}" "${UI_CONF_SRC}" "${UI_CONF}"
   log "config installed to ${UI_CONF} (default login until you run: tankie-ui set-password)"
 else
   log "config already present at ${UI_CONF} (left untouched)"
 fi
+# The UI saves its own config (config tab, #199) and owns it, mode 0600: the
+# file holds the password hash.
+share_config_with_ui 0600 "${UI_CONF}" || exit 1
 
 # --- 4. CLI wrapper --------------------------------------------------------
 cat > "${UI_CLI}" <<CLI

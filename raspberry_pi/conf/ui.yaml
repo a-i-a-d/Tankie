@@ -5,10 +5,12 @@
 # if the file is missing. Edits survive re-runs.
 #
 # The login is HTTP Basic, one user. With no auth.password_hash the default
-# login applies (Tankie / Tankie). CHANGE IT:
+# login applies (Tankie / Tankie). CHANGE IT in the Config tab (it asks for the
+# current password), or from the shell:
 #     sudo /usr/local/bin/tankie-ui set-password
-# That writes a hash here. Restart the service afterwards:
+# The shell command writes a hash here; restart the service afterwards:
 #     sudo systemctl restart tankie-ui
+# Config tab saves (#199) to this file apply at once.
 # ---------------------------------------------------------------------------
 
 host: 0.0.0.0

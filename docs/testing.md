@@ -105,7 +105,9 @@ any failure.
 - `python-checks` — `py_compile ai-control/LocalAI/ai_control.py` and a
   `pip install -r requirements.txt` smoke (issue #19).
 - `brain-tests` — the AI brain offline suite (see
-  [tests/brain/README.md](../tests/brain/README.md)).
+  [tests/brain/README.md](../tests/brain/README.md)). It includes
+  `test_ui_config_drift.py`, which checks the Pi UI config schema against the
+  brain config, the bridge `DEFAULTS` and the shipped templates (issue #199).
 - `ui-tests` — the Pi UI suite (`tests/ui/`, FastAPI TestClient, fake bridge
   socket; run locally with `bash tests/run_ui_tests.sh`). See
   [raspberry_pi/README.md](../raspberry_pi/README.md#pi-ui-control-and-config-page).

@@ -89,7 +89,120 @@
     </section>
 
     <section role="tabpanel" id="panel-config" aria-labelledby="tab-config" class="panel" hidden>
-      <p class="placeholder">Config arrives in a later step (issue #199).</p>
+      <p class="note">Saved values take effect when the service restarts, except the UI's own settings, which apply at once. Modes and maintenance stay on the Control tab.</p>
+      <div class="grid">
+        <form class="card config-form" id="form-brain" data-group="brain" novalidate>
+          <h2>Brain</h2>
+          <p class="note">Applies after: <code>sudo systemctl restart tankie-brain</code></p>
+          <p class="label">Models</p>
+          <label class="field">VLM model
+            <input type="text" name="vlm_model" data-kind="str" maxlength="128" autocomplete="off">
+            <span class="err" data-error-for="vlm_model"></span></label>
+          <label class="field">Detection model
+            <input type="text" name="detection_model" data-kind="str" maxlength="128" autocomplete="off">
+            <span class="err" data-error-for="detection_model"></span></label>
+          <label class="field">Speech-to-text model
+            <input type="text" name="stt_model" data-kind="str" maxlength="128" autocomplete="off">
+            <span class="err" data-error-for="stt_model"></span></label>
+          <label class="field">Text-to-speech model
+            <input type="text" name="tts_model" data-kind="str" maxlength="128" autocomplete="off">
+            <span class="err" data-error-for="tts_model"></span></label>
+          <p class="label">Timings</p>
+          <label class="field">Reflex loop (Hz, 1–50)
+            <input type="number" name="reflex_hz" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="reflex_hz"></span></label>
+          <label class="field">Deliberation loop (Hz, 1–5)
+            <input type="number" name="deliberate_hz" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="deliberate_hz"></span></label>
+          <label class="field">LocalAI short timeout (s, 0.5–60)
+            <input type="number" name="timeouts.chat_s" data-kind="float" inputmode="decimal" step="any">
+            <span class="err" data-error-for="timeouts.chat_s"></span></label>
+          <label class="field">VLM call timeout (s, 5–600)
+            <input type="number" name="timeouts.vlm_chat_s" data-kind="float" inputmode="decimal" step="any">
+            <span class="err" data-error-for="timeouts.vlm_chat_s"></span></label>
+          <p class="label">When a human takes drive</p>
+          <label class="field">Running task
+            <select name="human_mode_task" data-kind="enum">
+              <option value="cancel">Cancel the task</option>
+              <option value="pause">Pause the task (resumes when drive returns to AI)</option>
+            </select>
+            <span class="err" data-error-for="human_mode_task"></span></label>
+          <!-- #196 adds record_human_drive here (checkbox, default off). -->
+          <div class="actions"><button type="submit">Save brain</button><span class="result" role="status"></span></div>
+        </form>
+
+        <form class="card config-form" id="form-bridge" data-group="bridge" novalidate>
+          <h2>Bridge</h2>
+          <p class="note">Applies after: <code>sudo systemctl restart tankie-serial</code></p>
+          <p class="label">AI drive limits (auto_profile)</p>
+          <label class="check"><input type="checkbox" name="auto_profile.enabled" data-kind="bool"> Limit AI drive</label>
+          <label class="field">Max speed (1–255)
+            <input type="number" name="auto_profile.max_speed" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="auto_profile.max_speed"></span></label>
+          <label class="field">Max steer (1–255)
+            <input type="number" name="auto_profile.max_steer" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="auto_profile.max_steer"></span></label>
+          <p class="label">Human drive limits (human_profile)</p>
+          <label class="check"><input type="checkbox" name="human_profile.enabled" data-kind="bool"> Limit human drive</label>
+          <label class="field">Max speed (1–255)
+            <input type="number" name="human_profile.max_speed" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="human_profile.max_speed"></span></label>
+          <label class="field">Max steer (1–255)
+            <input type="number" name="human_profile.max_steer" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="human_profile.max_steer"></span></label>
+          <p class="label">Modes at start</p>
+          <label class="field">Drive
+            <select name="control_start.drive" data-kind="enum">
+              <option value="ai">AI</option>
+              <option value="human">Human</option>
+            </select>
+            <span class="err" data-error-for="control_start.drive"></span></label>
+          <label class="field">Camera
+            <select name="control_start.camera" data-kind="enum">
+              <option value="ai">AI</option>
+              <option value="human">Human</option>
+            </select>
+            <span class="err" data-error-for="control_start.camera"></span></label>
+          <label class="check"><input type="checkbox" name="maintenance_start" data-kind="bool"> Maintenance mode on at start</label>
+          <label class="field">Human command timeout (ms, 400–2000)
+            <input type="number" name="command_timeout_ms_human" data-kind="int" inputmode="numeric" step="1">
+            <span class="hint">Lower values may cut out on Wi-Fi jitter.</span>
+            <span class="err" data-error-for="command_timeout_ms_human"></span></label>
+          <div class="actions"><button type="submit">Save bridge</button><span class="result" role="status"></span></div>
+        </form>
+
+        <form class="card config-form" id="form-ui" data-group="ui" novalidate>
+          <h2>UI</h2>
+          <label class="field">When the driver's browser goes away
+            <select name="on_driver_disconnect" data-kind="enum">
+              <option value="stay_human">Stop and stay in human mode</option>
+              <option value="switch_to_ai">Stop, then hand drive to the AI</option>
+            </select>
+            <span class="err" data-error-for="on_driver_disconnect"></span></label>
+          <p class="note" id="ui-default-password" hidden>The default password is still in use. Change it below.</p>
+          <p class="label">Login</p>
+          <label class="field">Username
+            <input type="text" name="username" maxlength="64" autocomplete="username">
+            <span class="err" data-error-for="username"></span></label>
+          <label class="field">Current password
+            <input type="password" name="current_password" maxlength="256" autocomplete="current-password">
+            <span class="err" data-error-for="current_password"></span></label>
+          <label class="field">New password (8–256 characters)
+            <input type="password" name="new_password" maxlength="256" autocomplete="new-password">
+            <span class="err" data-error-for="new_password"></span></label>
+          <label class="field">Repeat new password
+            <input type="password" name="new_password_again" maxlength="256" autocomplete="new-password">
+            <span class="err" data-error-for="new_password_again"></span></label>
+          <p class="note">To change the login, fill in the current and new password. You will be asked to log in again.</p>
+          <div class="actions"><button type="submit">Save UI</button><span class="result" role="status"></span></div>
+        </form>
+
+        <div class="card">
+          <h2>ESP</h2>
+          <p class="note">Wi-Fi and the OTA password: coming soon (part 2 of #199).</p>
+        </div>
+      </div>
+      <p class="message" id="config-message" role="status" aria-live="polite"></p>
     </section>
   </main>
 

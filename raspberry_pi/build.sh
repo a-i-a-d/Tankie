@@ -97,10 +97,33 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # System-wide overrides (written by setup.sh on the tank)
-if [ -f /etc/tankie/flash.env ]; then
-  # shellcheck disable=SC1091
-  . /etc/tankie/flash.env
-fi
+# flash.env is sourced as shell code, so only root may be able to change it
+# (#199 follow-up). A symlink, a non-regular file, a file not owned by root, or
+# one that is group/world-writable is ignored with a warning. The same check is
+# in every script that sources it (tests/pi_install_check.sh keeps them equal).
+# shellcheck disable=SC2120  # the optional path is for the guard test
+load_system_flash_env() {   # [path]
+  local f="${1:-/etc/tankie/flash.env}" owner mode why=""
+  [ -e "${f}" ] || [ -L "${f}" ] || return 0
+  if [ -L "${f}" ] || [ ! -f "${f}" ]; then
+    why="not a regular file"
+  else
+    owner="$(stat -c %u "${f}" 2>/dev/null)" || owner=""
+    mode="$(stat -c %a "${f}" 2>/dev/null)" || mode=""
+    if [ "${owner}" != 0 ]; then
+      why="not owned by root"
+    elif [ -z "${mode}" ] || [ $(( 8#${mode} & 8#022 )) -ne 0 ]; then
+      why="group- or world-writable"
+    fi
+  fi
+  if [ -n "${why}" ]; then
+    printf 'warning: ignoring %s: %s\n' "${f}" "${why}" >&2
+    return 0
+  fi
+  # shellcheck disable=SC1090
+  . "${f}"
+}
+load_system_flash_env
 
 SKETCH_DIR="${TANKIE_SKETCH_DIR:-${REPO_ROOT}/tankie}"
 OUT_DIR="${TANKIE_FLASH_DIR:-/tmp/tankie-flash}"   # stable dir -> flash_serial.sh / flash_ota.sh find the artifact
