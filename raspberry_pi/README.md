@@ -132,6 +132,13 @@ While camera is `human` the brain drives on but sends no pan/tilt. The old
 with a warning in the log. `brain_cli state` shows the modes from the bridge's
 state file.
 
+**Human-drive recording (issue #196).** Off by default. Set `record_human_drive: true`
+in `brain.yaml` (env `TANKIE_RECORD_HUMAN_DRIVE`) to store a camera frame and the
+human's command every `record_human_hz` seconds while drive is `human`, in
+`/var/lib/tankie/brain/human_drive.jsonl` (frames in `human_drive_frames/`), up to
+`record_human_max_mb` (500 MB). The files hold camera frames: see
+[docs/ai-control.md](../docs/ai-control.md#recording-human-driving-issue-196).
+
 ## Pi UI (control and config page)
 
 The Pi UI is a small FastAPI app (`ui/`, served by uvicorn) with the human

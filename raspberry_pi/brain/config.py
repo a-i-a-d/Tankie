@@ -44,6 +44,9 @@ _ENV_OVERRIDES = {
     "TANKIE_REFLEX_BLOCK_CLASSES": "reflex_block_classes",
     "TANKIE_REFLEX_OBSTACLE_ENABLED": "reflex_obstacle_enabled",
     "TANKIE_HUMAN_MODE_TASK": "human_mode_task",
+    "TANKIE_RECORD_HUMAN_DRIVE": "record_human_drive",
+    "TANKIE_RECORD_HUMAN_HZ": "record_human_hz",
+    "TANKIE_RECORD_HUMAN_MAX_MB": "record_human_max_mb",
 }
 
 # Keys removed by issue #195 (superseded by the bridge control modes). They are
@@ -55,6 +58,10 @@ _REMOVED_ENV = ("TANKIE_REFLEX_IDLE_KEEPALIVE",)
 
 # What to do with the task when the drive mode switches ai -> human (#195).
 HUMAN_MODE_TASK_CHOICES = ("cancel", "pause")
+
+# Human-drive recording (issue #196, decision A10: default off). Upper bound
+# on record_human_hz: a sample is one JPEG, so a high rate fills the SD card.
+RECORD_HUMAN_HZ_MAX = 10.0
 
 # --------------------------------------------------------------------------
 # Deliberation (System 2) default prompts (issue #81, T5; A2: configurable).
@@ -116,6 +123,9 @@ _SCALAR_FIELDS = (
     "data_log_dir",
     "data_log_max_mb",
     "data_log_keep",
+    "record_human_drive",
+    "record_human_hz",
+    "record_human_max_mb",
     "mcp_port",
 )
 
@@ -197,6 +207,14 @@ class BrainConfig:
     data_log_dir: str = "/var/lib/tankie/brain"
     data_log_max_mb: int = 10
     data_log_keep: int = 5
+    # --- human-drive recording (#196, A10: off by default) ---
+    # While True AND drive mode is human, the brain stores a camera frame plus
+    # the human's drive/camera state at record_human_hz, in
+    # data_log_dir/human_drive.jsonl. Recording stops (and does not rotate)
+    # once the files reach record_human_max_mb. See docs/ai-control.md.
+    record_human_drive: bool = False
+    record_human_hz: float = 2.0
+    record_human_max_mb: int = 500
     mcp_port: int = 9000
     auto_profile: AutoProfile = field(default_factory=AutoProfile)
     timeouts: Timeouts = field(default_factory=Timeouts)
@@ -277,12 +295,57 @@ def _coerce_bool(name: str, value):
     """
     if not isinstance(value, str):
         return value
-    if name == "reflex_obstacle_enabled":
+    if name in _BOOL_FIELDS:
         if value.strip().lower() in ("1", "true", "yes", "on"):
             return True
         if value.strip().lower() in ("0", "false", "no", "off"):
             return False
     return value
+
+
+_BOOL_FIELDS = ("reflex_obstacle_enabled", "record_human_drive")
+
+
+def _coerce_record_human(values: dict) -> None:
+    """Validate the human-drive recording keys in place (#196).
+
+    ``record_human_drive`` must be a real bool: anything else (a typo such as
+    ``"maybe"``) means off, with a warning, so it can never turn recording on.
+    ``record_human_hz`` must be in (0, RECORD_HUMAN_HZ_MAX] and
+    ``record_human_max_mb`` a positive integer; otherwise the default is used.
+    """
+    defaults = BrainConfig()
+
+    enabled = values.get("record_human_drive")
+    if not isinstance(enabled, bool):
+        if enabled is not None:
+            logger.warning("record_human_drive=%r is not a boolean; recording stays off",
+                           enabled)
+        enabled = False
+    values["record_human_drive"] = enabled
+
+    hz = values.get("record_human_hz")
+    try:
+        hz_f = float(hz) if not isinstance(hz, bool) else float("nan")
+    except (TypeError, ValueError):
+        hz_f = float("nan")
+    if not (0.0 < hz_f <= RECORD_HUMAN_HZ_MAX):  # also rejects NaN
+        logger.warning("record_human_hz=%r must be in (0, %g]; using %g",
+                       hz, RECORD_HUMAN_HZ_MAX, defaults.record_human_hz)
+        hz_f = defaults.record_human_hz
+    values["record_human_hz"] = hz_f
+
+    mb = values.get("record_human_max_mb")
+    if isinstance(mb, str):
+        try:
+            mb = int(mb.strip())
+        except ValueError:
+            pass
+    if isinstance(mb, bool) or not isinstance(mb, int) or mb < 1:
+        logger.warning("record_human_max_mb=%r must be a positive integer; using %d",
+                       values.get("record_human_max_mb"), defaults.record_human_max_mb)
+        mb = defaults.record_human_max_mb
+    values["record_human_max_mb"] = mb
 
 
 def _coerce_block_classes(value) -> tuple:
@@ -345,6 +408,9 @@ def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -
     values["reflex_obstacle_enabled"] = _coerce_bool(
         "reflex_obstacle_enabled", values.get("reflex_obstacle_enabled"))
     values["human_mode_task"] = _coerce_human_mode_task(values.get("human_mode_task"))
+    values["record_human_drive"] = _coerce_bool(
+        "record_human_drive", values.get("record_human_drive"))
+    _coerce_record_human(values)
 
     return BrainConfig(
         **values,

@@ -69,6 +69,10 @@ class ControlSnapshot:
     tilt: Optional[int]
     paused_reason: Optional[str]
     epoch: int = 0
+    # The ESP's last broadcast speed/steer (``last_state``), for the human-drive
+    # recorder (#196). None when unreadable or not yet reported.
+    speed: Optional[int] = None
+    steer: Optional[int] = None
 
     @property
     def drive_ai(self) -> bool:
@@ -135,6 +139,8 @@ def parse_control_state(reply: Any, *, epoch: int = 0) -> ControlSnapshot:
         tilt=_int_or_none(last_state.get("tilt")),
         paused_reason=paused_reason,
         epoch=epoch,
+        speed=_int_or_none(last_state.get("speed")),
+        steer=_int_or_none(last_state.get("steer")),
     )
 
 

@@ -37,12 +37,15 @@ continues with what it has):
   3. LocalAIClient     (inference)
   4. ReflexLoop        (safety net — starts first among the loops)
   5. DeliberationLoop  (slow thinker)
+  6. HumanDriveRecorder (issue #196; only when ``record_human_drive`` is on;
+     reads the grabber and the control modes, never the bridge's drive path)
 
 Stop order (reverse):
-  1. DeliberationLoop.stop()
-  2. ReflexLoop.stop()          (sends final ``drive 0 0``)
-  3. FrameGrab.stop()
-  4. LocalAIClient.close()
+  1. HumanDriveRecorder.stop()
+  2. DeliberationLoop.stop()
+  3. ReflexLoop.stop()          (sends final ``drive 0 0``)
+  4. FrameGrab.stop()
+  5. LocalAIClient.close()
 
 No IP addresses or model names in this module (A4); all paths and rates come
 from :class:`~brain.config.BrainConfig`.
@@ -63,6 +66,7 @@ from typing import Any, List, Optional
 from .config import BrainConfig
 from .control_modes import MODE_POLL_S, ControlModeMonitor, ControlSnapshot
 from .deliberate import DeliberationLoop, read_tank_state
+from .human_record import HumanDriveRecorder
 from .pending_action import PendingAction
 from .reflex import ReflexController, ReflexLoop
 from .task_queue import TaskQueue
@@ -141,6 +145,7 @@ class Brain:
         task_queue: Any = None,
         pending_action: Any = None,
         modes: Any = None,
+        recorder: Any = None,
     ) -> None:
         self._cfg = config
         self._task_queue = task_queue if task_queue is not None else TaskQueue()
@@ -169,6 +174,8 @@ class Brain:
             if deliberation_loop is not None
             else self._build_deliberation()
         )
+        # #196: human-drive recorder, built only when record_human_drive is on.
+        self._recorder = recorder if recorder is not None else self._build_recorder()
 
         self._lock = threading.Lock()
         # Guards the task (queue + task file) against the poller's read-and-set
@@ -279,6 +286,27 @@ class Brain:
             logger.warning("brain: DeliberationLoop construction failed: %s", exc)
             return None
 
+    def _build_recorder(self) -> Any:
+        if not self._cfg.record_human_drive:
+            return None  # decision A10: off by default; nothing is built
+        if self._grabber is None or not self._cfg.data_log_dir:
+            logger.warning(
+                "brain: human-drive recording is on but unavailable (needs a camera "
+                "grabber and data_log_dir); not recording")
+            return None
+        try:
+            return HumanDriveRecorder(
+                self._grabber,
+                self._modes,
+                self._cfg.data_log_dir,
+                hz=self._cfg.record_human_hz,
+                max_mb=self._cfg.record_human_max_mb,
+                enabled=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("brain: HumanDriveRecorder construction failed: %s", exc)
+            return None
+
     # -- control modes (issue #195) -------------------------------------
     def _on_mode_change(self, kind: str, snap: ControlSnapshot) -> None:
         """Apply a drive-mode transition (called by the monitor, never raises).
@@ -320,6 +348,9 @@ class Brain:
             self._started_order.append(self._reflex)
         if _safe_start(self._deliberation, "DeliberationLoop"):
             self._started_order.append(self._deliberation)
+        # Last, so it is the first one stopped (it reads the grabber).
+        if _safe_start(self._recorder, "HumanDriveRecorder"):
+            self._started_order.append(self._recorder)
 
         # Start the task-file poller (Q5/A5: the cross-process channel).
         self._start_task_poller()
@@ -488,9 +519,10 @@ class Brain:
         Shape (Q7): ``tank`` (full :class:`TankState` via
         :func:`read_tank_state`, Q6), ``task``, ``last_reflex``,
         ``last_deliberation``, ``modes`` (#195: drive/camera mode, maintenance,
-        ``paused`` and ``paused_reason``, pan/tilt), ``liveness``, and a
-        ``config`` summary. ``modes`` reads the bridge (a short socket call,
-        cached), so it is the live view. Never raises.
+        ``paused`` and ``paused_reason``, pan/tilt), ``liveness``, a
+        ``config`` summary, and ``human_recording`` (#196: the recorder's
+        counters, or ``{"enabled": false}``). ``modes`` reads the bridge (a
+        short socket call, cached), so it is the live view. Never raises.
         """
         return {
             "tank": self._tank_state(),
@@ -520,8 +552,19 @@ class Brain:
                 "state_file": self._cfg.state_file,
                 "task_file": self._cfg.task_file,
                 "human_mode_task": self._cfg.human_mode_task,
+                "record_human_drive": self._cfg.record_human_drive,
             },
+            "human_recording": self._recording_state(),
         }
+
+    def _recording_state(self) -> dict:
+        """Human-drive recording counters (#196); ``enabled: false`` when off. Never raises."""
+        if self._recorder is None:
+            return {"enabled": False}
+        try:
+            return self._recorder.status()
+        except Exception:  # noqa: BLE001
+            return {"enabled": True, "error": "status unavailable"}
 
     def _modes_state(self) -> dict:
         """The control modes and why the brain is paused (issue #195). Never raises."""
