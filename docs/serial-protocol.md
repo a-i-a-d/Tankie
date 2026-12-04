@@ -66,11 +66,6 @@ ESP on demand (so an agent with only serial access can reboot the tank without
 power-cycling). `set_wifi`, `get_wifi` and `reboot` have been part of the
 protocol since proto 1.
 
-> **To be removed with the bridge part of #200:** the bridge's stream re-push
-> (it re-sends `set_stream` on every ESP reboot and on its 30 s stream tick
-> when the ESP reports no `stream_url`). The ESP ignores `set_stream` since
-> proto 2, so the re-push does nothing useful now.
-
 ## Protocol version 2 (issue #200)
 
 `proto` 2 is the first version after the ESP control split:
@@ -83,8 +78,20 @@ protocol since proto 1.
   The old ESP UI is kept in [greygoo/Tankie-RC](https://github.com/greygoo/Tankie-RC).
 - **Kept:** the serial commands above, `set_wifi` / `get_wifi` / `reboot`,
   the Wi-Fi config portal (port 8080) and ElegantOTA (`/update`) for recovery.
-- **Bridge check (follow-up part of #200):** the bridge does not yet compare
-  `proto` with the value it expects.
+- **Bridge check (#144, #200):** on `hello` the bridge compares `proto` with
+  the value it expects (`EXPECTED_PROTO` = 2 in `bridge.py`). On a mismatch,
+  or a missing or non-integer `proto`, it logs an error ("protocol mismatch …
+  flash matching firmware"), publishes `proto` and `proto_ok: false` in its
+  state, and **refuses motion** with `{"ok": false, "code": "proto", ...}`:
+  `drive` with speed or steer ≠ 0, `pan`, `tilt`, `pan-rel`, `tilt-rel`,
+  `center` and `sweep`. Still allowed: `stop`, `drive 0 0`, `state`,
+  `set_wifi` / `get_wifi` / `reboot`. A mismatched `hello` also clears a
+  running drive and sends one `stop`. A later matching `hello` re-enables
+  motion. Before the first `hello`, `proto` and `proto_ok` are `null` and
+  motion is not blocked. An ESP that booted before the bridge does not resend
+  `hello`, and the protocol has no command to ask for it again, so the bridge
+  cannot check that ESP. Restart the ESP (power cycle, or `reboot`) to get a
+  `hello`.
 
 ## Rules
 
@@ -96,7 +103,8 @@ watchdog is armed only while the tank is moving under serial control (the last
 emits no `watchdog` event. It emits `{"type":"watchdog"}` once per silence and
 re-arms on the next `drive`/`stop`;
 seq-based acks so a dead link is detectable; a hello/proto handshake catches
-firmware/Pi mismatches (the bridge check comes with the bridge part of #200).
+firmware/Pi mismatches: the bridge refuses motion on a mismatch (see
+[Protocol version 2](#protocol-version-2-issue-200)).
 Non-JSON lines (debug output) are ignored.
 
 **Field parsing** (issue #159):
@@ -257,8 +265,7 @@ stops 500–750 ms after the last refresh.
   --reset` / `wifi` (query), `reboot` (or `--raw` to talk to the port
   directly). Installed by `setup.sh` as `tankie-serial` in `/usr/local/bin`.
 - `conf/serial_bridge.yaml` — single config source (serial_port, baud,
-  keepalive_ms, ack_timeout_ms, state_file, socket_path, stream_port,
-  stream_path; the last two are to be removed with the bridge part of #200).
+  keepalive_ms, ack_timeout_ms, state_file, socket_path).
   Installed by `setup.sh` to `/etc/tankie/serial_bridge.yaml`;
   `--config` wins, then the installed system config, then the checkout-relative
   `conf/` (dev execution).

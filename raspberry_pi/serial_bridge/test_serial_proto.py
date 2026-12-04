@@ -5,14 +5,14 @@ Tankie serial protocol test — issue #29 (Phase 1 raw bring-up + T1-T7).
 Talks DIRECTLY to the ESP8266 over the serial port (no daemon) and walks
 through the protocol test matrix:
 
-  T1  power up / open port        -> {"type":"hello","proto":1,"fw":...}
+  T1  power up / open port        -> {"type":"hello","proto":2,"fw":...}
   T2  drive 50/0                  -> ack with seq; state reflects speed/steer
   T3  pan 90 / tilt 30            -> ack; state.pan/tilt updated
   T4  stop                        -> ack; state.speed=0
   T5  drive speed=999             -> error code=range field=speed
   T6  no keep-alive > watchdog    -> {"type":"watchdog"}
   T7  non-JSON garbage on the line-> ignored, link stays up
-  T8  set_stream (issue #51)      -> ack; state.stream_url set to the Pi IP
+  T8  set_stream (removed, proto 2) -> no ack, no error; no stream_url in state
   T9  pan-rel / tilt-rel relative moves -> ack; state.pan/tilt moved (issue #31)
   T10 center -> ack; state.pan=90 AND state.tilt=90 (issue #31)
   T11 sweep pan 0->180 -> ack; servo steps; {"type":"sweep","done":true} (issue #31)
@@ -127,7 +127,7 @@ def main():
         verbose(f"got: {lines}")
         check("hello received", hello is not None, f"lines={lines}")
         if hello:
-            check("hello proto==1", hello.get("proto") == 1, f"proto={hello.get('proto')}")
+            check("hello proto==2", hello.get("proto") == 2, f"proto={hello.get('proto')}")
             check("hello has fw", "fw" in hello, f"hello={hello}")
 
         # ------------------------------------------------------------------
@@ -226,18 +226,23 @@ def main():
         check("link still up after garbage", ack is not None, f"lines={lines}")
 
         # ------------------------------------------------------------------
-        # T8 — set_stream (issue #51): the Pi pushes its own stream endpoint
+        # T8 — set_stream was removed in proto 2 (issue #200): the firmware
+        # takes the unknown-command path, so the line gets no ack and no error,
+        # and the state line never carries stream_url.
         # ------------------------------------------------------------------
-        print("T8: set_stream -> ack + state.stream_url")
+        print("T8: set_stream (removed in proto 2) -> ignored: no ack, no error, no stream_url")
         p.flush()
         p.send({"cmd": "set_stream", "ip": "192.168.1.42", "port": 8889, "path": "/cam/"})
-        lines = p.read_lines(timeout=1.0, want='"ack"')
+        # 2 s covers at least one 1 Hz state broadcast, so the stream_url check is not vacuous.
+        lines = p.read_lines(timeout=2.0, want='"state"')
         ack = next((m for m in lines if isinstance(m, dict) and m.get("type") == "ack"), None)
+        err = next((m for m in lines if isinstance(m, dict) and m.get("type") == "error"), None)
         state = next((m for m in lines if isinstance(m, dict) and m.get("type") == "state"), None)
-        check("set_stream ack", ack is not None, f"lines={lines}")
-        check("state.stream_url set",
-              state is not None and state.get("stream_url") == "http://192.168.1.42:8889/cam/",
-              f"state={state}")
+        check("set_stream: no ack", ack is None, f"lines={lines}")
+        check("set_stream: no error", err is None, f"lines={lines}")
+        check("state seen after set_stream", state is not None, f"lines={lines}")
+        check("state has no stream_url",
+              state is not None and "stream_url" not in state, f"state={state}")
         # T9 — pan-rel / tilt-rel (issue #31)
         # ------------------------------------------------------------------
         print("T9: pan-rel / tilt-rel relative moves")

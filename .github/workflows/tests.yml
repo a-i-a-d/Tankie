@@ -20,8 +20,8 @@
 #
 #   bridge-safety  - the serial-bridge safety-net guard (issue #98):
 #                    py_compile bridge.py + the offline bridge harnesses
-#                    (command timeout / keep-alive / auto-profile / stream
-#                    re-arm / set_wifi). The command-timeout harness guards the net
+#                    (command timeout / keep-alive / auto-profile / set_wifi /
+#                    control modes / watchdog / proto). The command-timeout harness guards the net
 #                    that stops the tank if the brain process dies.
 #
 #   vlm-bench      - the VLM-benchmark tool guard (issue #81): py_compile the
@@ -112,8 +112,8 @@ jobs:
 
   # bridge-safety  - the serial-bridge safety-net guard (issue #98): py_compile
   #                    bridge.py + run the offline bridge harnesses (command
-  #                    timeout, auto-profile, stream re-arm, set_wifi,
-  #                    systemd watchdog #194). The command-timeout harness
+  #                    timeout, auto-profile, set_wifi, control modes,
+  #                    systemd watchdog #194, proto check #200). The command-timeout harness
   #                    is the guard for the safety net that stops the tank
   #                    if the brain process dies
   #                    (no new `drive` within command_timeout_ms => stop).
@@ -132,8 +132,6 @@ jobs:
         run: python tests/bridge_command_timeout_harness.py
       - name: Run the bridge auto-profile harness (issue #31)
         run: python tests/bridge_auto_profile_harness.py
-      - name: Run the bridge stream re-arm harness (issue #57)
-        run: python tests/bridge_stream_rearm_harness.py
       - name: Run the bridge set_wifi harness (issue #56)
         run: python tests/bridge_wifi_harness.py
       - name: Run the bridge ack-verification harness (issue #106)
@@ -144,6 +142,8 @@ jobs:
         run: python tests/bridge_control_mode_harness.py
       - name: Run the bridge systemd watchdog harness (issue #194, safety)
         run: python tests/bridge_watchdog_harness.py
+      - name: Run the bridge protocol-version harness (issue #200, #144)
+        run: python tests/bridge_proto_harness.py
 
   vlm-bench:
     runs-on: ubuntu-latest

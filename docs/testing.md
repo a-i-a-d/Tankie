@@ -56,13 +56,14 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   the keep-alive re-sends the clamped values, `src` never reaches the serial
   wire, and the pan-rel / tilt-rel / center / sweep commands dispatch the
   correct NDJSON line with validation (issue #31, #192).
-- `tests/bridge_stream_rearm_harness.py` — the Pi bridge daemon's stream
-  re-arm (issue #57; to be removed with the bridge part of #200) with stubbed serial/yaml: `_extract_json` recovers a
-  JSON object from a clean line, a garbage-prefixed line (the ESP boot-noise +
-  `hello` that share one serial line), a no-brace line, and a stray-brace
-  line; `_on_state` tracks the ESP's `stream_url` presence; and the 30 s
-  re-arm tick force-pushes `set_stream` exactly once when the Pi has a LAN IP
-  but the ESP reports no stream, and stops once the ESP confirms it.
+- `tests/bridge_proto_harness.py` — the Pi bridge daemon's protocol version
+  check (issue #200, #144) through the real reader loop: a `hello` with
+  proto 2 sets `proto_ok` true; proto 1, a missing or a non-integer proto logs
+  an error, sets `proto_ok` false and refuses motion (`code` proto) while stop,
+  a zero drive and state still work; motion is allowed before the first hello;
+  a mismatch clears a running drive; no `set_stream` is ever written; start()
+  has no stream thread; the watchdog health check still covers the reader and
+  socket threads.
 - `tests/bridge_watchdog_harness.py` — the Pi bridge daemon's systemd notify
   (issue #194): `READY=1` / `STOPPING=1`, `WATCHDOG=1` pings from the writer loop
   only while healthy, no-op without `NOTIFY_SOCKET`, the `@` abstract socket form,
@@ -83,7 +84,7 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
 bash tests/run_tests.sh
 python3 tests/ai_control_json_harness.py        # LocalAI client JSON protocol
 python3 tests/bridge_auto_profile_harness.py    # bridge auto-profile + new commands
-python3 tests/bridge_stream_rearm_harness.py    # bridge stream re-arm (issue #57, to be removed with #200 bridge part)
+python3 tests/bridge_proto_harness.py           # bridge proto 2 check, motion refused on mismatch (issue #200)
 python3 tests/bridge_wifi_harness.py            # bridge set_wifi/get_wifi/reboot (issue #56)
 python3 tests/bridge_watchdog_harness.py        # bridge systemd notify / watchdog (issue #194)
 bash tests/wlan0_watchdog_harness.sh            # Pi WiFi watchdog recovery ladder (issue #68)
