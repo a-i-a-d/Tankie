@@ -104,8 +104,13 @@ public:
 
 private:
   // Line reader state
+  // Holds up to sizeof(lineBuf_) - 1 = 255 bytes of line content plus the
+  // NUL terminator. A line longer than that is never truncated and run:
+  // lineOverflow_ is set, the rest of the line is discarded, and the
+  // newline emits {"type":"error","code":"overflow"} (issue #158).
   char   lineBuf_[256];   // issue #56: a full-cap set_wifi line (64-char ssid+pass) is ~217 B
   size_t lineLen_;
+  bool   lineOverflow_;
 
   // Protocol state
   unsigned long seq_;
@@ -146,6 +151,7 @@ private:
   void emit(const char* s);
   void emitHello();
   void emitAck();
+  // field == NULL omits the field (e.g. code "overflow", issue #158).
   void emitError(const char* code, const char* field);
   void emitWatchdog();
   void emitSweepDone();

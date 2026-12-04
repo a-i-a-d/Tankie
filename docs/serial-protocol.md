@@ -32,6 +32,7 @@ available as a fallback.
 {"type":"hello","proto":1,"fw":"v0.1-serial"}
 {"type":"ack","seq":1}
 {"type":"error","seq":2,"code":"range","field":"speed"}
+{"type":"error","seq":2,"code":"overflow"}
 {"type":"watchdog"}
 {"type":"sweep","axis":"pan","done":true}
 {"type":"state","seq":1,"battery":7.42,"speed":50,"steer":0,"pan":90,"tilt":90,"net_mode":"sta","net_ip":"192.168.1.42","stream_url":"http://192.168.1.42:8889/cam/"}
@@ -102,6 +103,15 @@ firmware/Pi mismatches. Non-JSON lines (debug output) are ignored.
 - **Outgoing strings:** the `ssid` in a `wifi` line is JSON-escaped (`"` → `\"`,
   `\` → `\\`, other control characters → `\u00XX`). An overlong SSID is truncated
   so the line stays valid JSON.
+
+**Line length (issue #158).** A command line is at most 255 bytes (a trailing
+`\r` from CRLF is not counted). A longer line is never truncated and run. The
+ESP discards the whole line up to its newline, emits
+`{"type":"error","seq":N,"code":"overflow"}` (no `field`), and does not apply
+the command. The `seq` is the ESP's last applied seq, as for other errors. The
+Pi bridge treats it like any other error: it reports the rejection, and the
+next line is read normally. A WebSocket message longer than 256 bytes is
+dropped with a log line only (the WS path has no error replies).
 
 ## Steer sign convention
 
