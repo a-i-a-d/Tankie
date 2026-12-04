@@ -8,6 +8,8 @@
   of the ``Authorization`` header (see :func:`clear_auth_cache`). Failures are
   never cached. A miss runs scrypt in a worker thread, one at a time, so the
   event loop keeps serving.
+* :class:`BasicAuthMiddleware` takes the config or a getter for it. The app
+  passes a getter, so new credentials apply at once (see ``app.py``).
 * :class:`BasicAuthMiddleware` is a pure ASGI middleware, so it covers every
   HTTP route, the static files and every WebSocket, including routes added
   later. A FastAPI route dependency would miss the static mount.
@@ -24,7 +26,7 @@ import hmac
 import json
 import logging
 import secrets
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from .config import DEFAULT_PASSWORD, UIConfig
 
@@ -177,9 +179,11 @@ def _remember(tag: bytes) -> None:
 class BasicAuthMiddleware:
     """Reject any HTTP or WebSocket request without valid Basic credentials."""
 
-    def __init__(self, app, config: UIConfig) -> None:
+    def __init__(self, app, config: "UIConfig | Callable[[], UIConfig]") -> None:
         self.app = app
-        self.config = config
+        # A callable lets the app swap in new credentials at run time (the
+        # config tab, #199) without rebuilding the middleware stack.
+        self._get_config: Callable[[], UIConfig] = config if callable(config) else (lambda: config)
         # One scrypt at a time: bounds memory (~16 MiB per run) on the Pi.
         self._scrypt_slot = asyncio.Semaphore(1)
 
@@ -190,13 +194,14 @@ class BasicAuthMiddleware:
         if creds is None:
             return False
 
-        tag = _cache_tag(self.config, header_value)
+        config = self._get_config()
+        tag = _cache_tag(config, header_value)
         if tag in _verified:
             _verified.move_to_end(tag)
             return True
 
         async with self._scrypt_slot:
-            ok = await asyncio.to_thread(check_credentials, self.config, *creds)
+            ok = await asyncio.to_thread(check_credentials, config, *creds)
         if ok:
             _remember(tag)
         else:

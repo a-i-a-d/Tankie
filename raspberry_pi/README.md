@@ -257,6 +257,25 @@ it through `PYTHONPATH=/usr/local/lib/tankie`, where `setup-brain.sh` installs
 the package. If the brain is not installed, the UI still starts, and task entry
 reports "the brain package is not installed" instead.
 
+## Config tab (issue #199)
+
+The Pi UI's **Config** tab edits the settings that are not live on the Control tab. It is behind the same login.
+
+| Group | File | What it edits | Applies |
+|---|---|---|---|
+| Brain | `/etc/tankie/brain.yaml` | model names (VLM, detection, STT, TTS), `reflex_hz`, `deliberate_hz`, `timeouts.chat_s`, `timeouts.vlm_chat_s`, `human_mode_task` (cancel/pause) | after `sudo systemctl restart tankie-brain` |
+| Bridge | `/etc/tankie/serial_bridge.yaml` | `auto_profile` and `human_profile` (enabled, max_speed, max_steer), `control_start` (drive/camera), `maintenance_start`, `command_timeout_ms_human` | after `sudo systemctl restart tankie-serial` |
+| UI | `/etc/tankie/ui.yaml` | `on_driver_disconnect`; username and password | at once; a login change asks you to log in again |
+
+- Each group has its own **Save**. Invalid values are refused with a message next to the field, and nothing is written.
+- The page shows the restart command after a brain or bridge save. The UI runs as user `pi`, so it cannot restart the services itself.
+- The config tab never shows the password hash. A login change needs the current password.
+- Saves are atomic (temp file in the same directory, then rename). Keys the form does not know are kept. **YAML comments in these files are lost on the first save from the tab**, so keep notes elsewhere.
+- No rollback and no audit trail (decision D20). Recording human driving (#196) and the ESP Wi-Fi and OTA password (part 2 of #199) come later.
+- Validation: `raspberry_pi/ui/settings.py` holds the schema (stdlib and PyYAML only, so the UI venv does not need the brain's dependencies). `tests/brain/test_ui_config_drift.py` runs in the brain venv and fails if a default, a choice, or a shipped template drifts from `brain/config.py`, `serial_bridge/bridge.py` `DEFAULTS` or `CONTROL_MODES`.
+
+**File permissions.** The installers give the three files to group `pi` with group write (`setup-brain.sh`, `setup-serial.sh`, `setup-ui.sh`): `/etc/tankie` is `root:pi 0775`, `brain.yaml` and `serial_bridge.yaml` are `root:pi 0664`, and `ui.yaml` is `root:pi 0660` (it holds the password hash). Owners stay `root`. The directory needs group write because each save writes a temp file next to the target. Any user in group `pi` can therefore replace these files, the same as the `pi` user already can. Re-running the installers fixes the modes of existing files.
+
 ## Serial bridge service (issue #194)
 
 `tankie-serial.service` runs `serial_bridge/bridge.py`, the only path to the ESP8266

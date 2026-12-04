@@ -124,3 +124,19 @@ button { min-height: 44px; padding: 0 14px; border: 1px solid var(--border); bor
   padding-bottom: env(safe-area-inset-bottom);
 }
 .stop:active { background: #7f1a14; }
+
+/* ---- config tab (issue #199) -------------------------------------------- */
+.config-form { display: flex; flex-direction: column; gap: 4px; }
+.config-form .field { display: block; margin: 8px 0 0; }
+.config-form .field input, .config-form .field select {
+  display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit;
+}
+.config-form .field input:invalid { border-color: #b3261e; }
+.config-form .err { display: block; min-height: 1.1em; color: #b3261e; font-size: 0.85rem; }
+.config-form .check { margin-top: 8px; }
+.config-form .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
+.config-form .actions button { min-width: 140px; background: var(--accent); border-color: var(--accent); color: #fff; }
+.note { margin: 8px 0 0; color: var(--muted); font-size: 0.9rem; }
+.result { font-weight: 600; overflow-wrap: anywhere; }
+.result.bad { color: #b3261e; }

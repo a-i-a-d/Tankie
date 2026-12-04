@@ -27,6 +27,7 @@
     document.querySelectorAll("[role='tabpanel']").forEach(function (panel) {
       panel.hidden = panel.id !== "panel-" + name;
     });
+    if (name === "config") { loadConfig(); }
   }
 
   tabs.forEach(function (tab) {
@@ -385,6 +386,184 @@
     text("drive-readout", "speed " + cur.speed + " · steer " + cur.steer);
     if (!held && !driveEnabled()) setKnob(0, 0);
   }
+
+
+  // ---- config tab (issue #199) --------------------------------------------
+  // Forms are static in index.html. Values come from GET /api/config, and each
+  // group is saved with POST /api/config/<group>. The server validates; this
+  // code only converts types and shows the errors it returns.
+
+  var ACCOUNT_FIELDS = ["username", "current_password", "new_password", "new_password_again"];
+
+  function configForms() {
+    return Array.prototype.slice.call(document.querySelectorAll(".config-form"));
+  }
+
+  function fieldOf(form, name) {
+    return form.querySelector("[name='" + name + "']");
+  }
+
+  function setResult(form, text, isError) {
+    var node = form.querySelector(".result");
+    if (!node) { return; }
+    node.textContent = text;
+    node.className = "result" + (isError ? " bad" : "");
+  }
+
+  function clearErrors(form) {
+    form.querySelectorAll("[data-error-for]").forEach(function (node) { node.textContent = ""; });
+    setResult(form, "", false);
+  }
+
+  function showErrors(form, errors) {
+    Object.keys(errors || {}).forEach(function (name) {
+      var node = form.querySelector("[data-error-for='" + name + "']");
+      if (node) { node.textContent = String(errors[name]); }
+    });
+  }
+
+  function fillForm(form, values) {
+    Object.keys(values || {}).forEach(function (name) {
+      var el = fieldOf(form, name);
+      if (!el || ACCOUNT_FIELDS.indexOf(name) !== -1) { return; }
+      if (el.type === "checkbox") { el.checked = values[name] === true; }
+      else { el.value = String(values[name]); }
+    });
+  }
+
+  function collect(form) {
+    var out = {};
+    Array.prototype.forEach.call(form.querySelectorAll("[name]"), function (el) {
+      var name = el.getAttribute("name");
+      if (ACCOUNT_FIELDS.indexOf(name) !== -1) { return; }
+      var kind = el.getAttribute("data-kind");
+      if (kind === "bool") { out[name] = el.checked; return; }
+      var raw = el.value.trim();
+      // Numbers are sent as numbers when they parse; anything else is sent as
+      // text so the server reports the error.
+      if ((kind === "int" || kind === "float") && raw !== "" && isFinite(Number(raw))) {
+        out[name] = Number(raw);
+      } else {
+        out[name] = raw;
+      }
+    });
+    return out;
+  }
+
+  // The login part of the UI form. Returns null when no login change is asked.
+  function accountPayload(form) {
+    var current = fieldOf(form, "current_password").value;
+    var pass = fieldOf(form, "new_password").value;
+    if (current === "" && pass === "") { return null; }
+    return {
+      username: fieldOf(form, "username").value.trim(),
+      current_password: current,
+      new_password: pass,
+      confirm: fieldOf(form, "new_password_again").value
+    };
+  }
+
+  function setConfigMessage(text, isError) {
+    var node = document.getElementById("config-message");
+    node.textContent = text;
+    node.style.color = isError ? "#b3261e" : "";
+  }
+
+  function applyUiValues(form, values) {
+    var user = fieldOf(form, "username");
+    if (user && values.username) { user.value = values.username; }
+    var hint = document.getElementById("ui-default-password");
+    if (hint) { hint.hidden = values.password_is_default !== true; }
+  }
+
+  function loadConfig() {
+    fetch("/api/config", { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 401) { throw new Error("login expired: reload the page"); }
+        return r.json();
+      })
+      .then(function (body) {
+        var groups = (body && body.groups) || {};
+        configForms().forEach(function (form) {
+          var group = form.getAttribute("data-group");
+          var info = groups[group] || {};
+          if (info.values) {
+            fillForm(form, info.values);
+            if (group === "ui") { applyUiValues(form, info.values); }
+          } else {
+            setResult(form, info.error || "could not load these settings", true);
+          }
+        });
+      })
+      .catch(function (err) {
+        setConfigMessage(String(err.message || err), true);
+      });
+  }
+
+  function saveGroup(form) {
+    var group = form.getAttribute("data-group");
+    var payload = collect(form);
+    var account = group === "ui" ? accountPayload(form) : null;
+    clearErrors(form);
+    if (account) {
+      if (account.new_password !== account.confirm) {
+        showErrors(form, { new_password_again: "does not match the new password" });
+        setResult(form, "Fix the highlighted fields.", true);
+        return;
+      }
+      delete account.confirm;
+      Object.keys(account).forEach(function (key) { payload[key] = account[key]; });
+    }
+    var submit = form.querySelector("button[type='submit']");
+    submit.disabled = true;
+    setResult(form, "saving…", false);
+    fetch("/api/config/" + group, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return { ok: false, error: "unexpected response" }; })
+          .then(function (body) { return { status: r.status, body: body }; });
+      })
+      .then(function (res) {
+        var body = res.body || {};
+        if (res.status === 401) {
+          setResult(form, "Login expired: reload the page and log in again.", true);
+          return;
+        }
+        if (res.status !== 200 || body.ok !== true) {
+          showErrors(form, body.errors);
+          setResult(form, body.errors ? "Fix the highlighted fields." : (body.error || ("save failed (" + res.status + ")")), true);
+          return;
+        }
+        fillForm(form, body.values);
+        if (group === "ui") {
+          applyUiValues(form, body.values);
+          ["current_password", "new_password", "new_password_again"].forEach(function (name) {
+            fieldOf(form, name).value = "";
+          });
+        }
+        setResult(form, body.message || "saved", false);
+        if (account) {
+          setConfigMessage("Login changed. Reloading to ask for the new login…", false);
+          setTimeout(function () { location.reload(); }, 2500);
+        }
+      })
+      .catch(function () {
+        setResult(form, "Could not reach the UI. Try again.", true);
+      })
+      .then(function () { submit.disabled = false; });
+  }
+
+  configForms().forEach(function (form) {
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      saveGroup(form);
+    });
+  });
 
   render();
   connect();

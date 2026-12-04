@@ -1,61 +1,102 @@
-"""FastAPI app for the Pi UI (issue #197).
+"""FastAPI app for the Pi UI (issues #197, #198, #199).
 
 Routes:
     GET  /                 the single page (Control / Config tabs)
     GET  /static/...       CSS and JS (no build step, no CDN)
     GET  /api/state        the serial bridge state (``{"cmd":"state","src":"ui"}``)
+    GET  /api/config       current values of the editable settings (no secrets)
+    POST /api/config/{group}  validate and save one group: brain | bridge | ui
     WS   /ws/ping          auth check only; replies ``pong``
     WS   /ws/control       the control tab (issue #198): JSON messages in,
                            state pushes out; see ``control.py``
 
 Every route is behind :class:`~ui.auth.BasicAuthMiddleware`. API errors use
-``{"ok": false, "error": "<message>"}``, the same failure shape as the bridge.
+``{"ok": false, "error": "<message>"}``, the same failure shape as the bridge;
+validation errors add ``"errors": {"<setting>": "<message>"}``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .auth import BasicAuthMiddleware
+from .auth import BasicAuthMiddleware, check_credentials, clear_auth_cache, validate_new_password
 from .bridge_client import BridgeUnavailable, send_command
-from .config import UIConfig, load_config
+from .config import ConfigError, UIConfig, load_config, validate_username, write_auth
 from .control import Client, ControlHub, ControlTiming
+from .settings import (
+    GROUPS,
+    SettingsError,
+    SettingsPaths,
+    read_group,
+    restart_message,
+    validate_values,
+    write_group,
+)
 
 __all__ = ["create_app"]
 
 log = logging.getLogger("ui.app")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# A settings save is a few hundred bytes; anything bigger is not from this page.
+_MAX_BODY_BYTES = 8192
+_ACCOUNT_KEYS = ("username", "current_password", "new_password")
+
+
+class _HTTPError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _error(status: int, message: str, **extra: Any) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": message, **extra}, status_code=status)
 
 
 def create_app(
     config: "UIConfig | None" = None,
     *,
     control_timing: Optional[ControlTiming] = None,
+    settings_paths: Optional[SettingsPaths] = None,
 ) -> FastAPI:
     """Build the app. ``config=None`` loads the config file (see ``config.py``).
 
     ``control_timing`` overrides the control-tab intervals (tests only).
+    ``settings_paths`` gives the brain, bridge and UI files the config tab
+    edits. The default is the system paths, so tests must pass temp paths.
     """
     cfg = config if config is not None else load_config()
     timing = control_timing or ControlTiming()
+    paths = settings_paths or SettingsPaths()
+    # The live config. The auth middleware and the UI group read it on every
+    # request, so a saved password applies without a restart.
+    current: Dict[str, UIConfig] = {"cfg": cfg}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        await hub.shutdown()
 
     app = FastAPI(
         title="Tankie UI",
         docs_url=None,  # no Swagger page on the robot
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
-    app.add_middleware(BasicAuthMiddleware, config=cfg)
+    app.add_middleware(BasicAuthMiddleware, config=lambda: current["cfg"])
 
     async def bridge_send(cmd):
         return await send_command(cfg.bridge_socket, cmd, timeout_s=cfg.bridge_timeout_s)
@@ -87,6 +128,145 @@ def create_app(
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=503)
         return state
 
+    # -- config tab (issue #199) -------------------------------------------
+
+    def group_path(group: str) -> Path:
+        return Path(getattr(paths, group))
+
+    @app.get("/api/config")
+    async def get_config():
+        out: Dict[str, Any] = {}
+        for group in GROUPS:
+            if group == "ui":
+                live = current["cfg"]
+                out["ui"] = {"values": {
+                    "on_driver_disconnect": live.on_driver_disconnect,
+                    "username": live.username,
+                    "password_is_default": live.uses_default_password,
+                }}
+                continue
+            try:
+                out[group] = {"values": read_group(group_path(group), group)}
+            except (ConfigError, OSError) as exc:
+                log.warning("config %s unreadable: %s", group, exc)
+                out[group] = {"values": None, "error": "file is unreadable or not valid YAML"}
+        return {"ok": True, "groups": out}
+
+    @app.post("/api/config/{group}")
+    async def post_config(group: str, request: Request):
+        if group not in GROUPS:
+            return _error(404, "unknown config group")
+        # A cross-site page cannot send JSON with the browser's cached login
+        # (it would need a CORS preflight), and the Origin check refuses a
+        # cross-origin form post that sneaks in another content type.
+        if not _same_origin(request.headers):
+            log.warning("config save refused: cross-origin %r", request.headers.get("origin"))
+            return _error(403, "cross-origin request refused")
+        try:
+            body = await _json_body(request)
+        except _HTTPError as exc:
+            return _error(exc.status, exc.message)
+        if group == "ui":
+            return await _save_ui(body)
+        try:
+            await asyncio.to_thread(write_group, group_path(group), group, body)
+        except SettingsError as exc:
+            return _error(422, "invalid settings", errors=exc.errors)
+        except ConfigError as exc:
+            # The file exists but cannot be read; saving over it would lose data.
+            log.error("config %s not saved: %s", group, exc)
+            return _error(409, "the existing file is not valid YAML; fix or remove it first")
+        except OSError as exc:
+            log.error("config %s not saved: %s", group, exc)
+            return _error(500, f"could not write the {group} file: {exc.strerror or 'I/O error'}")
+        message = restart_message(group)
+        log.info("config %s saved", group)
+        return {
+            "ok": True,
+            "group": group,
+            "values": read_group(group_path(group), group),
+            "restart_required": True,
+            "message": message,
+        }
+
+    async def _save_ui(body: Dict[str, Any]):
+        """UI group: on_driver_disconnect (live) and the login (live).
+
+        A login change needs the current password. Everything is checked before
+        anything is written.
+        """
+        values = {k: v for k, v in body.items() if k not in _ACCOUNT_KEYS}
+        try:
+            clean = validate_values("ui", values)
+        except SettingsError as exc:
+            return _error(422, "invalid settings", errors=exc.errors)
+
+        account = any(k in body for k in _ACCOUNT_KEYS)
+        username = body.get("username")
+        new_password = body.get("new_password")
+        current_password = body.get("current_password")
+        if account:
+            errors: Dict[str, str] = {}
+            if not isinstance(current_password, str) or not current_password:
+                errors["current_password"] = "required to change the login"
+            if not isinstance(new_password, str):
+                errors["new_password"] = "required to change the login"
+            else:
+                try:
+                    validate_new_password(new_password)
+                except ValueError as exc:
+                    errors["new_password"] = str(exc)
+            if username is not None:
+                if not isinstance(username, str):
+                    errors["username"] = "must be text"
+                else:
+                    try:
+                        validate_username(username)
+                    except ValueError as exc:
+                        errors["username"] = str(exc)
+            if errors:
+                return _error(422, "invalid settings", errors=errors)
+            live = current["cfg"]
+            if not await asyncio.to_thread(check_credentials, live, live.username, current_password):
+                return _error(403, "invalid settings", errors={"current_password": "wrong password"})
+
+        ui_path = group_path("ui")
+        try:
+            if clean:
+                await asyncio.to_thread(write_group, ui_path, "ui", clean)
+            if account:
+                await asyncio.to_thread(write_auth, str(ui_path),
+                                        password=new_password, username=username)
+        except SettingsError as exc:  # validated above; kept for safety
+            return _error(422, "invalid settings", errors=exc.errors)
+        except (ConfigError, OSError, ValueError) as exc:
+            log.error("ui config not saved: %s", exc)
+            return _error(500, "could not save the UI config")
+
+        # Re-read the file so the live config matches what is on disk.
+        try:
+            current["cfg"] = await asyncio.to_thread(load_config, str(ui_path))
+        except (ConfigError, OSError) as exc:
+            log.error("ui config saved but not reloaded: %s", exc)
+            return _error(500, "saved, but the UI could not reload its config; restart tankie-ui")
+        hub.configure(on_driver_disconnect=current["cfg"].on_driver_disconnect)
+        clear_auth_cache()  # write_auth clears it too; this keeps the rule in one place
+        message = ("saved; the new login applies now. Log in again with the new credentials."
+                   if account else "saved; applied now.")
+        return {
+            "ok": True,
+            "group": "ui",
+            "values": {
+                "on_driver_disconnect": current["cfg"].on_driver_disconnect,
+                "username": current["cfg"].username,
+                "password_is_default": current["cfg"].uses_default_password,
+            },
+            "restart_required": False,
+            "message": message,
+        }
+
+    # -- control tab ----------------------------------------------------------
+
     @app.websocket("/ws/ping")
     async def ws_ping(websocket: WebSocket) -> None:
         await websocket.accept()
@@ -98,7 +278,7 @@ def create_app(
         # Basic auth already ran (middleware). The Origin check stops a page on
         # another site from driving the tank with the browser's cached login
         # (cross-site WebSocket hijacking). Non-browser clients send no Origin.
-        if not _same_origin(websocket):
+        if not _same_origin(websocket.headers):
             log.warning("control websocket refused: cross-origin %r", websocket.headers.get("origin"))
             await websocket.close(code=1008)
             return
@@ -134,11 +314,36 @@ def create_app(
     return app
 
 
-def _same_origin(websocket: WebSocket) -> bool:
-    origin = websocket.headers.get("origin")
+async def _json_body(request: Request) -> Dict[str, Any]:
+    """Read a JSON object body, at most ``_MAX_BODY_BYTES``. Raises _HTTPError."""
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "application/json":
+        raise _HTTPError(415, "send the settings as application/json")
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > _MAX_BODY_BYTES:
+        raise _HTTPError(413, "request body too large")
+    chunks = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > _MAX_BODY_BYTES:
+            raise _HTTPError(413, "request body too large")
+        chunks.append(chunk)
+    try:
+        data = json.loads(b"".join(chunks))
+    except ValueError:
+        raise _HTTPError(400, "body is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise _HTTPError(400, "body must be a JSON object")
+    return data
+
+
+def _same_origin(headers) -> bool:
+    """True if there is no Origin header, or it matches the Host header."""
+    origin = headers.get("origin")
     if origin is None:
         return True
-    host = (websocket.headers.get("host") or "").lower()
+    host = (headers.get("host") or "").lower()
     parts = urlsplit(origin)
     return parts.scheme in ("http", "https") and parts.netloc.lower() == host
 

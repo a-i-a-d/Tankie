@@ -736,3 +736,123 @@ def test_driver_loss_steps_survive_cancellation_of_the_task_that_found_it():
     assert [c["cmd"] for c in sent if c["cmd"] in ("stop", "control")] == ["stop", "control"]
     assert sent[-1] == {"cmd": "control", "drive": "ai", "src": "ui"}
     assert needs_takeover is False
+
+
+# --- driver loss: no switch_to_ai over a driver who claimed meanwhile (#199) ----
+
+def _lost_driver_scenario(on_disconnect, after_stop):
+    """Driver goes silent; its stop is held. ``after_stop(hub)`` runs before the stop is released.
+
+    Returns the commands the fake bridge saw, in order.
+    """
+    async def scenario():
+        sent = []
+        gate = asyncio.Event()
+
+        async def send(cmd):
+            sent.append(cmd)
+            if cmd["cmd"] == "stop":
+                await gate.wait()
+            if cmd["cmd"] == "state":
+                return {"control": {"drive": "human", "camera": "human"}, "last_state": {}}
+            return {"ok": True, "control": {"drive": "ai", "camera": "human"}}
+
+        hub = ControlHub(send=send, task_file="/nonexistent/task.json",
+                         on_driver_disconnect=on_disconnect, clock=time.monotonic)
+        driver = hub.connect()
+        hub._claim(driver)
+        driver.last_seen = -1e9  # silent for ever
+        finder = asyncio.create_task(hub.tick())
+        for _ in range(300):
+            if any(c["cmd"] == "stop" for c in sent):
+                break
+            await asyncio.sleep(0.01)
+        finder.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await finder
+        after_stop(hub)
+        gate.set()
+        await asyncio.wait(list(hub._tasks), timeout=3)
+        return sent
+
+    return asyncio.run(scenario())
+
+
+def test_switch_to_ai_is_skipped_when_another_driver_claimed_during_the_stop():
+    def claim_other(hub):
+        other = hub.connect()
+        hub._claim(other)
+
+    sent = _lost_driver_scenario("switch_to_ai", claim_other)
+    assert [c["cmd"] for c in sent if c["cmd"] in ("stop", "control")] == ["stop"]
+
+
+def test_switch_to_ai_still_runs_when_nobody_claimed():
+    sent = _lost_driver_scenario("switch_to_ai", lambda hub: None)
+    assert [c["cmd"] for c in sent if c["cmd"] in ("stop", "control")] == ["stop", "control"]
+
+
+# --- shutdown: pending driver-loss tasks are sent or cancelled, never left over ---
+
+def _hub_with_held_stop(send_gate_release_after=None):
+    """A hub whose driver loss has started a stop that waits on a gate."""
+    sent = []
+    gate = asyncio.Event()
+
+    async def send(cmd):
+        sent.append(cmd)
+        if cmd["cmd"] == "stop":
+            await gate.wait()
+        return {"ok": True}
+
+    hub = ControlHub(send=send, task_file="/nonexistent/task.json",
+                     on_driver_disconnect="stay_human", clock=time.monotonic)
+    driver = hub.connect()
+    hub._claim(driver)
+    hub._lose_driver(driver, "test")
+    return hub, sent, gate
+
+
+def test_shutdown_lets_a_pending_loss_stop_finish_within_the_timeout():
+    async def scenario():
+        hub, sent, gate = _hub_with_held_stop()
+        asyncio.get_running_loop().call_later(0.05, gate.set)
+        await hub.shutdown(timeout_s=2.0)
+        return hub, sent
+
+    hub, sent = asyncio.run(scenario())
+    assert [c["cmd"] for c in sent] == ["stop"]
+    assert hub._tasks == set()
+
+
+def test_shutdown_cancels_a_stuck_loss_stop_and_returns():
+    async def scenario():
+        hub, sent, gate = _hub_with_held_stop()
+        await asyncio.wait_for(hub.shutdown(timeout_s=0.1), timeout=3)
+        return hub, sent
+
+    hub, sent = asyncio.run(scenario())
+    assert [c["cmd"] for c in sent] == ["stop"]  # it was started, then cancelled
+    assert hub._tasks == set()
+
+
+def test_shutdown_with_nothing_pending_is_a_no_op():
+    async def scenario():
+        hub = ControlHub(send=None, task_file="/nonexistent/task.json",
+                         on_driver_disconnect="stay_human")
+        await hub.shutdown(timeout_s=0.1)
+        return hub._tasks
+
+    assert asyncio.run(scenario()) == set()
+
+
+def test_app_shutdown_calls_the_hub_shutdown(monkeypatch, bridge):
+    calls = []
+
+    async def fake_shutdown(self, timeout_s=5.0):
+        calls.append(self)
+
+    monkeypatch.setattr(ControlHub, "shutdown", fake_shutdown)
+    with _client(bridge) as c:
+        assert c.get("/api/state", headers=DEFAULT_AUTH).status_code in (200, 503)
+    assert len(calls) == 1

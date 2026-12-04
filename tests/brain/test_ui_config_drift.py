@@ -1,0 +1,138 @@
+"""Drift guard: the Pi UI config tab (issue #199) must match the real loaders.
+
+The UI validates with its own small schema (``raspberry_pi/ui/settings.py``), so
+it does not import the brain or the bridge. This test runs in the brain venv and
+checks that the schema still agrees with:
+
+* ``brain/config.py``: the default of every editable key, and the human_mode_task choices;
+* ``serial_bridge/bridge.py``: ``DEFAULTS`` and ``CONTROL_MODES`` (read with ``ast``,
+  so the bridge module is not imported);
+* ``conf/brain.yaml`` and ``conf/serial_bridge.yaml``: the shipped templates hold
+  the same values as the defaults, and they pass validation.
+
+If one of these fails, change ``ui/settings.py`` (and the form in
+``ui/static/index.html``) to match, or the other way round, on purpose.
+"""
+
+import ast
+from pathlib import Path
+
+import pytest
+import yaml
+
+from brain import config as brain_config
+from ui.config import DEFAULT_ON_DRIVER_DISCONNECT, ON_DRIVER_DISCONNECT_CHOICES
+from ui.settings import BRAIN_FIELDS, BRIDGE_FIELDS, UI_FIELDS, validate_values
+
+REPO = Path(__file__).resolve().parents[2]
+BRIDGE_PY = REPO / "raspberry_pi" / "serial_bridge" / "bridge.py"
+CONF_BRAIN = REPO / "raspberry_pi" / "conf" / "brain.yaml"
+CONF_BRIDGE = REPO / "raspberry_pi" / "conf" / "serial_bridge.yaml"
+
+
+def _module_literal(path: Path, name: str):
+    """The literal value assigned to module-level ``name``, without importing ``path``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"{name} is not a literal assignment in {path.name}")
+
+
+def _dig(data, dotted):
+    """Value at a dotted path in a dict, or a dataclass-like object."""
+    node = data
+    for part in dotted.split("."):
+        if isinstance(node, dict):
+            if part not in node:
+                raise KeyError(dotted)
+            node = node[part]
+        else:
+            if not hasattr(node, part):
+                raise KeyError(dotted)
+            node = getattr(node, part)
+    return node
+
+
+BRIDGE_DEFAULTS = _module_literal(BRIDGE_PY, "DEFAULTS")
+BRIDGE_MODES = _module_literal(BRIDGE_PY, "CONTROL_MODES")
+
+
+def _assert_default_matches(spec, actual, name):
+    if spec.kind == "bool":
+        assert isinstance(actual, bool), name
+    elif spec.kind == "int":
+        assert isinstance(actual, int) and not isinstance(actual, bool), name
+    elif spec.kind == "float":
+        assert isinstance(actual, (int, float)) and not isinstance(actual, bool), name
+    elif spec.kind == "str":
+        assert isinstance(actual, str), name
+    assert actual == spec.default, f"{name}: UI default {spec.default!r} != real default {actual!r}"
+
+
+# --- brain -------------------------------------------------------------------
+
+def test_brain_keys_exist_in_the_brain_config_with_the_same_default():
+    real = brain_config.BrainConfig()
+    for name, spec in BRAIN_FIELDS.items():
+        try:
+            actual = _dig(real, name)
+        except KeyError:
+            pytest.fail(f"{name} is not a BrainConfig field")
+        _assert_default_matches(spec, actual, name)
+
+
+def test_brain_human_mode_task_choices_match():
+    assert BRAIN_FIELDS["human_mode_task"].choices == brain_config.HUMAN_MODE_TASK_CHOICES
+
+
+# --- bridge ------------------------------------------------------------------
+
+def test_bridge_keys_exist_in_bridge_defaults_with_the_same_default():
+    for name, spec in BRIDGE_FIELDS.items():
+        try:
+            actual = _dig(BRIDGE_DEFAULTS, name)
+        except KeyError:
+            pytest.fail(f"{name} is not in serial_bridge bridge.py DEFAULTS")
+        _assert_default_matches(spec, actual, name)
+
+
+def test_bridge_mode_choices_match_the_bridge():
+    assert set(BRIDGE_FIELDS["control_start.drive"].choices) == set(BRIDGE_MODES)
+    assert set(BRIDGE_FIELDS["control_start.camera"].choices) == set(BRIDGE_MODES)
+
+
+# --- ui ----------------------------------------------------------------------
+
+def test_ui_on_driver_disconnect_matches_the_ui_config():
+    spec = UI_FIELDS["on_driver_disconnect"]
+    assert spec.choices == ON_DRIVER_DISCONNECT_CHOICES
+    assert spec.default == DEFAULT_ON_DRIVER_DISCONNECT
+
+
+# --- shipped templates ---------------------------------------------------------
+
+def _template_values(path: Path, fields) -> dict:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    out = {}
+    for name in fields:
+        node = data
+        for part in name.split("."):
+            node = node[part]
+        out[name] = node
+    return out
+
+
+def test_brain_template_has_the_defaults_and_passes_validation():
+    values = _template_values(CONF_BRAIN, BRAIN_FIELDS)
+    assert validate_values("brain", values) == values
+    for name, spec in BRAIN_FIELDS.items():
+        assert values[name] == spec.default, name
+
+
+def test_bridge_template_has_the_defaults_and_passes_validation():
+    values = _template_values(CONF_BRIDGE, BRIDGE_FIELDS)
+    assert validate_values("bridge", values) == values
+    for name, spec in BRIDGE_FIELDS.items():
+        assert values[name] == spec.default, name

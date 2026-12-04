@@ -28,7 +28,7 @@ pages above link to them rather than duplicating them.
 
 | Area | README |
 |---|---|
-| Raspberry Pi (video streaming, watchdog, Pi-side flashing, Pi UI login and service) | [raspberry_pi/README.md](../raspberry_pi/README.md) |
+| Raspberry Pi (video streaming, watchdog, Pi-side flashing, Pi UI login, control and config tabs) | [raspberry_pi/README.md](../raspberry_pi/README.md) |
 | AI control code (LocalAI `ai_control.py`) | [ai-control/README.md](../ai-control/README.md) |
 | Brain test suite | [tests/brain/README.md](../tests/brain/README.md) |
 | Pi UI test suite | `tests/ui/` (run with `bash tests/run_ui_tests.sh`; see [Raspberry Pi](../raspberry_pi/README.md#pi-ui-control-and-config-page)) |

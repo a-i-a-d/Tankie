@@ -19,6 +19,8 @@ Layout (see ``conf/ui.yaml``)::
 
 The file holds a password hash, never the plain password. ``write_auth``
 is the one place that writes credentials; the config tab (#199) reuses it.
+Brain and bridge settings are written by ``settings.py``, through the same
+atomic writer (``atomic_write_yaml``).
 """
 
 from __future__ import annotations
@@ -189,9 +191,10 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
     file alone. Only the ``auth`` section changes; other keys are kept. The
     file is replaced atomically and keeps its owner, group and mode when it
     already exists (new files get 0640). The plain password is never written.
-    The running server reads the config once at start, so a restart is
-    needed to apply the change. The in-process verified-credential cache is
-    cleared as well.
+    A server that is already running keeps the credentials it loaded at
+    start, unless the change went through the config tab (which swaps the live
+    config). Restart the UI after running this command. The in-process
+    verified-credential cache is cleared as well.
     """
     # Local import: auth imports this module.
     from .auth import clear_auth_cache, hash_password, validate_new_password
@@ -210,9 +213,30 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
         auth["username"] = username
     data["auth"] = auth
 
+    atomic_write_yaml(target, data, new_mode=0o640)
+    clear_auth_cache()
+
+
+def read_mapping(path: Path) -> dict:
+    """Public wrapper for the YAML mapping reader (``{}`` if the file is absent).
+
+    Raises :class:`ConfigError` for bad YAML or a non-mapping top level.
+    """
+    return _read_mapping(path) if path.exists() else {}
+
+
+def atomic_write_yaml(target: Path, data: dict, *, new_mode: int = 0o640) -> None:
+    """Replace ``target`` with ``data`` as YAML, atomically.
+
+    The temp file lives in the same directory, so ``os.replace`` is a rename
+    and a reader sees either the old or the new file. An existing file keeps
+    its mode, and its owner and group when we are root. A new file gets
+    ``new_mode``. YAML comments are not kept (PyYAML does not round-trip them).
+    On failure the temp file is removed and the error is raised.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
     text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".ui.yaml.")
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=f".{target.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -226,7 +250,7 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
             except PermissionError:
                 pass  # not root: the new file keeps our owner
         else:
-            os.chmod(tmp, 0o640)
+            os.chmod(tmp, new_mode)
         os.replace(tmp, target)
     except BaseException:
         try:
@@ -234,4 +258,3 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
         except OSError:
             pass
         raise
-    clear_auth_cache()

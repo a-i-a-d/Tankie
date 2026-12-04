@@ -40,6 +40,29 @@ SOCK_DIR="/run/tankie"
 log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
 
+# Config tab (Pi UI, #199): the UI runs as ${RUN_USER} and saves these files by
+# writing a temp file in the same directory and renaming it. So the directory
+# and the files get group ${RUN_USER}, and the group can write them. The owner
+# stays root. Other users keep read access only. Non-root runs (the dry run)
+# just warn if the group cannot be set.
+share_config_with_ui() {   # <dir> <file mode> <file>...
+  local dir="$1" mode="$2"; shift 2
+  if ! getent group "${RUN_USER}" >/dev/null 2>&1; then
+    warn "group ${RUN_USER} not found: the config tab cannot save in ${dir}"
+    return 0
+  fi
+  if ! { chgrp "${RUN_USER}" "${dir}" && chmod 0775 "${dir}"; }; then
+    warn "could not give group ${RUN_USER} write access to ${dir}"
+  fi
+  local f
+  for f in "$@"; do
+    [ -f "${f}" ] || continue
+    if ! { chgrp "${RUN_USER}" "${f}" && chmod "${mode}" "${f}"; }; then
+      warn "could not give group ${RUN_USER} access to ${f}"
+    fi
+  done
+}
+
 # Accept --reset-config (forwarded by setup.sh). Helpers are defined above so
 # an unknown option reports cleanly instead of "warn: command not found" (#162).
 RESET_CONF=0
@@ -102,16 +125,18 @@ if [ "${RESET_CONF}" -eq 1 ]; then
     chmod 0644 "${BACKUP}"
     log "  existing config backed up to ${BACKUP}"
   fi
-  install -m 0644 "${SER_CONF_SRC}" "${SER_CONF}"
+  install -m 0664 "${SER_CONF_SRC}" "${SER_CONF}"
   log "  replaced config with template"
 else
   if [ ! -f "${SER_CONF}" ]; then
-    install -m 0644 "${SER_CONF_SRC}" "${SER_CONF}"
+    install -m 0664 "${SER_CONF_SRC}" "${SER_CONF}"
     log "  new config installed to ${SER_CONF}"
   else
     log "  config already present at ${SER_CONF} (left untouched; pass --reset-config to replace)"
   fi
 fi
+# Writable by ${RUN_USER} for the config tab (see share_config_with_ui).
+share_config_with_ui "$(dirname "${SER_CONF}")" 0664 "${SER_CONF}"
 
 # --- 5. systemd unit --------------------------------------------------------
 # The unit file in the repo is already written with the installed system paths

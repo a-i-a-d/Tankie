@@ -34,6 +34,28 @@ UI_UNIT_SRC="${SCRIPT_DIR}/tankie-ui.service"
 UI_UNIT="/etc/systemd/system/tankie-ui.service"
 UI_SERVICE="tankie-ui.service"
 
+# Config tab (Pi UI, #199): the UI runs as ${RUN_USER} and saves these files by
+# writing a temp file in the same directory and renaming it. So the directory
+# and the files get group ${RUN_USER}, and the group can write them. The owner
+# stays root. Other users keep read access only. Non-root runs (the dry run)
+# just warn if the group cannot be set.
+share_config_with_ui() {   # <dir> <file mode> <file>...
+  local dir="$1" mode="$2"; shift 2
+  if ! getent group "${RUN_USER}" >/dev/null 2>&1; then
+    warn "group ${RUN_USER} not found: the config tab cannot save in ${dir}"
+    return 0
+  fi
+  if ! { chgrp "${RUN_USER}" "${dir}" && chmod 0775 "${dir}"; }; then
+    warn "could not give group ${RUN_USER} write access to ${dir}"
+  fi
+  local f
+  for f in "$@"; do
+    [ -f "${f}" ] || continue
+    if ! { chgrp "${RUN_USER}" "${f}" && chmod "${mode}" "${f}"; }; then
+      warn "could not give group ${RUN_USER} access to ${f}"
+    fi
+  done
+}
 log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
@@ -73,11 +95,14 @@ tar -C "${PI_SRC_DIR}" \
 # --- 3. config (install only if absent) ------------------------------------
 mkdir -p "$(dirname "${UI_CONF}")"
 if [ ! -f "${UI_CONF}" ]; then
-  install -m 0640 -o root -g "${RUN_USER}" "${UI_CONF_SRC}" "${UI_CONF}"
+  install -m 0660 "${UI_CONF_SRC}" "${UI_CONF}"
   log "config installed to ${UI_CONF} (default login until you run: tankie-ui set-password)"
 else
   log "config already present at ${UI_CONF} (left untouched)"
 fi
+# The UI saves its own config (config tab, #199): group ${RUN_USER} writes it.
+# 0660 keeps the password hash away from everyone else.
+share_config_with_ui "$(dirname "${UI_CONF}")" 0660 "${UI_CONF}"
 
 # --- 4. CLI wrapper --------------------------------------------------------
 cat > "${UI_CLI}" <<CLI

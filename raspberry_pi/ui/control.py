@@ -463,12 +463,41 @@ class ControlHub:
         self._invalidate_cache()
         if self._on_disconnect == "switch_to_ai":
             try:
-                await self._bridge({"cmd": "control", "drive": "ai"})
-                if self._driver is None:
-                    self._needs_takeover = False
+                # Checked under the motion lock, so a driver that claimed the
+                # role while the stop was in flight is not handed over.
+                async with self._motion_lock:
+                    if self._driver is not None:
+                        log.info("control: driver role was claimed meanwhile; drive stays as it is")
+                        return
+                    await self._send(dict({"cmd": "control", "drive": "ai"}, src="ui"))
+                self._needs_takeover = False
                 log.warning("control: drive handed to ai after the driver was lost")
             except BridgeUnavailable as exc:
                 log.error("control: could not switch drive to ai: %s", exc)
+
+    def configure(self, *, on_driver_disconnect: str) -> None:
+        """Apply a new ``on_driver_disconnect`` to later disconnects (config tab, #199)."""
+        if on_driver_disconnect not in ("stay_human", "switch_to_ai"):
+            raise ValueError(f"unknown on_driver_disconnect {on_driver_disconnect!r}")
+        self._on_disconnect = on_driver_disconnect
+
+    async def shutdown(self, timeout_s: float = 5.0) -> None:
+        """Let hub-owned tasks (driver-loss stops) finish, then cancel the rest.
+
+        Called from the app's lifespan on exit. A stop that is already in flight
+        gets up to ``timeout_s`` to complete; anything still pending after that
+        is cancelled, so no task is left behind when the loop closes.
+        """
+        pending = set(self._tasks)
+        if pending:
+            log.info("control: waiting for %d driver-loss task(s) at shutdown", len(pending))
+            await asyncio.wait(pending, timeout=timeout_s)
+        leftover = [task for task in self._tasks if not task.done()]
+        for task in leftover:
+            task.cancel()
+        if leftover:
+            log.warning("control: cancelled %d driver-loss task(s) at shutdown", len(leftover))
+        await asyncio.gather(*self._tasks, return_exceptions=True)
 
     async def tick(self) -> None:
         """Run the liveness checks. Safe to call from every connection's loop."""
