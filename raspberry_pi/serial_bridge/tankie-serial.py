@@ -61,7 +61,9 @@ def send_via_socket(cfg, cmd):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(3.0)
     s.connect(sock_path)
-    s.sendall((json.dumps(cmd) + "\n").encode())
+    # Issue #192: tag the command as a human (CLI) source. --raw does not use
+    # this path, so it is not tagged.
+    s.sendall((json.dumps(dict(cmd, src="cli")) + "\n").encode())
     data = b""
     while b"\n" not in data:
         chunk = s.recv(4096)

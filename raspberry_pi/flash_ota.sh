@@ -256,7 +256,7 @@ reboot_device_preserve_wifi() {
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(5); s.connect(sys.argv[1])
-s.sendall(b'{"cmd":"reboot"}\n')
+s.sendall(b'{"cmd":"reboot","src":"cli"}\n')
 try: s.recv(4096)
 except Exception: pass
 PY

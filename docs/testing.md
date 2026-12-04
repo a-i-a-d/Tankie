@@ -58,9 +58,11 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   state/watchdog broadcasts parse (issue #38, #31).
 - `tests/bridge_auto_profile_harness.py` — the Pi bridge daemon
   (`raspberry_pi/serial_bridge/bridge.py`) with stubbed serial/yaml: the
-  autonomous drive profile clamps speed/steer (and reports `clamped`), and
-  the pan-rel / tilt-rel / center / sweep commands dispatch the correct NDJSON
-  line with validation (issue #31).
+  autonomous drive profile clamps speed/steer for AI sources (`src` brain/ai,
+  and reports `clamped`), `human_profile` clamps human sources when enabled,
+  the keep-alive re-sends the clamped values, `src` never reaches the serial
+  wire, and the pan-rel / tilt-rel / center / sweep commands dispatch the
+  correct NDJSON line with validation (issue #31, #192).
 - `tests/bridge_stream_rearm_harness.py` — the Pi bridge daemon's stream
   re-arm (issue #57) with stubbed serial/yaml: `_extract_json` recovers a
   JSON object from a clean line, a garbage-prefixed line (the ESP boot-noise +

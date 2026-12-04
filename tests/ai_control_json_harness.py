@@ -51,7 +51,8 @@ def read_state_file():
 
 
 # --- stubs (must be in place before ai_control.py is imported) ----------------
-sent = []          # commands handed to the bridge socket
+sent = []          # commands handed to the bridge socket (src removed)
+srcs = []          # the "src" tag of each command, in the same order (issue #192)
 reply_mode = "ok"  # "ok" | "error" | "empty" | "badjson"
 
 
@@ -71,7 +72,11 @@ class StubSocket:
         line = payload.decode()
         if not line.endswith("\n"):
             raise ValueError("bridge protocol is one JSON line in")
-        sent.append(json.loads(line.rstrip("\n")))
+        obj = json.loads(line.rstrip("\n"))
+        # Issue #192: record the src tag separately so the contract checks
+        # below still compare the command shape only.
+        srcs.append(obj.pop("src", None))
+        sent.append(obj)
 
     def recv(self, n):
         if reply_mode == "empty":
@@ -250,6 +255,7 @@ def reset(reply="ok"):
     global reply_mode
     reply_mode = reply
     sent.clear()
+    srcs.clear()
     mod.tank["speed"] = 0
     mod.tank["steer"] = 0
     mod.camera_position["pan"] = 90
@@ -439,6 +445,16 @@ check(sent and sent[0] == {"cmd": "drive", "speed": 40, "steer": -120},
 print("T13: every sent command is a known contract shape")
 bad = [m for m in sent if not is_known_cmd(m)]
 check(not bad, "all commands are known contract shapes: " + repr(bad))
+
+# --- T14: every bridge command is tagged src=ai (issue #192) -----------------
+print("T14: every command carries src=ai")
+reset()
+mod.drive_tank(40, "left")
+mod.camera_sweep(axis="pan", frm=0, to=180, steps=5)
+mod.camera_control(0, "center")
+check(len(srcs) == len(sent) and len(sent) >= 2,
+      "commands captured with src: " + repr(srcs))
+check(all(s == "ai" for s in srcs), "all src == ai: " + repr(srcs))
 
 print()
 if failures:

@@ -100,16 +100,42 @@ DEFAULTS = {
     "stream_port": 8889,
     "stream_path": "/cam/",
 
-    # Autonomous drive profile (issue #31): clamp every `drive` that arrives
-    # on the bridge socket. The ESP cannot tell AI from manual traffic, so
-    # the bridge enforces the limit. The web UI (direct ESP WebSocket) and
-    # tankie-serial.py --raw bypass the bridge and are not clamped.
+    # Autonomous drive profile (issue #31): clamp every `drive` from an AI
+    # source (src brain/ai) that arrives on the bridge socket. The ESP cannot
+    # tell AI from manual traffic, so the bridge enforces the limit. The web
+    # UI (direct ESP WebSocket) and tankie-serial.py --raw bypass the bridge
+    # and are not clamped. Issue #192: human sources (ui/cli) use
+    # human_profile instead, not auto_profile.
     "auto_profile": {
         "enabled": True,
         "max_speed": 40,
         "max_steer": 255,
     },
+    # Issue #192: speed/steer limits for human sources (src ui/cli). Off by
+    # default, full range when off.
+    "human_profile": {
+        "enabled": False,
+        "max_speed": 255,
+        "max_steer": 255,
+    },
 }
+
+# Issue #192: every bridge socket command may carry "src". Known sources and
+# their class: AI sources (auto_profile) and human sources (human_profile).
+# A missing, unknown or non-string src is treated as "cli" (human).
+SRC_CLASS = {"brain": "ai", "ai": "ai", "ui": "human", "cli": "human"}
+
+
+def command_src(cmd):
+    """Return (src, source_class) for a bridge socket command (issue #192).
+
+    ``src`` is one of brain/ai/ui/cli; ``source_class`` is "ai" or "human".
+    A missing, unknown or non-string src falls back to ("cli", "human").
+    """
+    src = cmd.get("src") if isinstance(cmd, dict) else None
+    if not isinstance(src, str) or src not in SRC_CLASS:
+        src = "cli"
+    return src, SRC_CLASS[src]
 
 
 def load_config(path):
@@ -321,18 +347,27 @@ class Bridge:
     #
     # The ESP8266 cannot distinguish AI-issued `drive` from manual `drive`.
     # The bridge is therefore the enforcement layer for the speed/steer
-    # limit: _dispatch clamps every `drive` that arrives on the bridge socket
-    # (brain, ai_control.py, tankie-serial.py in socket mode, manual-test
-    # bridge layer). The web UI (direct ESP WebSocket) and tankie-serial.py
+    # limit: _dispatch clamps every `drive` that arrives on the bridge socket.
+    # Issue #192: the profile depends on the command's source class — AI
+    # sources (brain, ai) use auto_profile, human sources (ui, cli) use
+    # human_profile. The web UI (direct ESP WebSocket) and tankie-serial.py
     # --raw (direct serial port) bypass the bridge and are not clamped. The
     # 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees an
     # over-limit value from a socket client.
-    def _clamp_drive(self, speed, steer):
-        """Clamp speed/steer to the auto profile. Returns (speed, steer, clamped)."""
-        prof = self.cfg.get("auto_profile") or {}
+    def _clamp_drive(self, speed, steer, src_class="ai"):
+        """Clamp speed/steer to the profile of src_class. Returns (speed, steer, clamped).
+
+        src_class is "ai" (auto_profile, the default) or "human" (human_profile).
+        """
+        if src_class == "ai":
+            prof = self.cfg.get("auto_profile") or {}
+            default_speed = 40
+        else:
+            prof = self.cfg.get("human_profile") or {}
+            default_speed = 255
         if not prof.get("enabled", False):
             return speed, steer, None
-        max_speed = int(prof.get("max_speed", 40))
+        max_speed = int(prof.get("max_speed", default_speed))
         max_steer = int(prof.get("max_steer", 255))
         clamped = None
         new_speed = max(-max_speed, min(max_speed, speed))
@@ -764,13 +799,19 @@ class Bridge:
         error (e.g. out-of-range) yields ok:false with an error.
         """
         c = cmd.get("cmd")
+        # Issue #192: the src tag picks the speed profile and goes to the debug
+        # log. It is never forwarded to the ESP (the payloads below are built
+        # field by field).
+        src, src_class = command_src(cmd)
+        log.debug("cmd=%s src=%s class=%s", c, src, src_class)
 
         if c == "drive":
             speed = int(cmd.get("speed", 0))
             steer = int(cmd.get("steer", 0))
-            # Autonomous drive profile (issue #31): clamp before sending and
-            # before storing (so the keep-alive re-sends the clamped values).
-            speed, steer, clamped = self._clamp_drive(speed, steer)
+            # Speed profile per source class (issue #31, #192): clamp before
+            # sending and before storing (so the keep-alive re-sends the
+            # clamped values).
+            speed, steer, clamped = self._clamp_drive(speed, steer, src_class)
             with self._cmd_waiter("drive") as (cid, waiter):
                 # Issue #138: a zero drive (the brain's idle `drive 0 0`) is
                 # sent once but must NOT become the active drive — otherwise

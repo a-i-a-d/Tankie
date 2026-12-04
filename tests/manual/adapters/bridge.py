@@ -42,7 +42,8 @@ class BridgeAdapter(Adapter):
             s.settimeout(self.timeout_s)
             try:
                 s.connect(self.socket_path)
-                s.sendall((json.dumps(cmd) + "\n").encode())
+                # Issue #192: manual-test commands are the CLI (human) source.
+                s.sendall((json.dumps(dict(cmd, src="cli")) + "\n").encode())
                 data = b""
                 while b"\n" not in data:
                     chunk = s.recv(4096)
