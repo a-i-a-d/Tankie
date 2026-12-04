@@ -119,6 +119,12 @@
           <label class="field">Deliberation loop (Hz, 1–5)
             <input type="number" name="deliberate_hz" data-kind="int" inputmode="numeric" step="1">
             <span class="err" data-error-for="deliberate_hz"></span></label>
+          <label class="field">Pending drive expires after (s, 0.1–30)
+            <input type="number" name="pending_drive_ttl_s" data-kind="float" inputmode="decimal" step="any">
+            <span class="err" data-error-for="pending_drive_ttl_s"></span></label>
+          <label class="field">Drop a VLM answer older than (s, 0.1–120)
+            <input type="number" name="deliberate_max_decision_age_s" data-kind="float" inputmode="decimal" step="any">
+            <span class="err" data-error-for="deliberate_max_decision_age_s"></span></label>
           <label class="field">LocalAI short timeout (s, 0.5–60)
             <input type="number" name="timeouts.chat_s" data-kind="float" inputmode="decimal" step="any">
             <span class="err" data-error-for="timeouts.chat_s"></span></label>

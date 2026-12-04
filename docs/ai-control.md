@@ -194,6 +194,60 @@ wear. The Pi UI control tab and `brain_cli state` read it.
   and labels the output `source: "files"` (with `live_reason`). A fresh file
   gives `source: "live"`.
 
+## Brain: how long a proposed drive is trusted (issue #140)
+
+The brain has two loops. The reflex loop (10 Hz) executes the latest proposal
+in the pending-action slot; the deliberation loop asks the VLM for a new one.
+A VLM call takes about 7 s warm and can take up to 60 s, so a proposal can be
+based on frames that are already old. These rules limit how long it is used:
+
+- **Drive TTL.** A pending `drive` expires `pending_drive_ttl_s` seconds
+  (default **2.0**, allowed 0.1–30, env `TANKIE_PENDING_DRIVE_TTL_S`) after the
+  proposal was made. The reflex loop then clears the slot and sends
+  `drive 0 0`, and it stays idle until the next VLM decision. The age uses the
+  monotonic clock, read when the slot was set (the same clock as the live state
+  `pending_action.age_s`). The expiry is logged at info, at most every 5 s.
+  The effect is that the tank drives in short pulses, not for the whole time a
+  decision is valid.
+- **Pan and tilt are not subject to the TTL.** They are one-shot: the reflex
+  loop applies them once and clears the slot (#101), so they cannot repeat.
+- **Camera dropout.** When no frame is available, the reflex loop clears the
+  pending slot and sends `drive 0 0`. The deliberation loop also clears it when
+  it gets no frames, or no frame it can encode. When frames return, nothing
+  from before the outage runs until a fresh VLM decision.
+- **Frame-age guard.** The deliberation loop skips the VLM call, and clears the
+  slot, when the newest distinct frame is older than
+  `deliberate_max_frame_age_s` (default **2.5**). FrameGrab stops delivering
+  frames at `grab_stale_after_s` (default 3.0), so the guard must stay below
+  that value to ever trigger. A frozen camera that still delivers frames
+  between 2.5 and 3 s old is caught by the guard; past 3 s no frames arrive,
+  and the no-frame path applies. The brain logs a warning at startup if
+  `deliberate_max_frame_age_s` is not below `grab_stale_after_s`.
+  The default is 2.5, not 2.0, because `cam_low` uses ~2 s LL-HLS segments: its
+  frames arrive in bursts, so `frozen_s()` normally climbs to about 2–2.5 s
+  between bursts, and 2.0 would skip calls too often. **Tuning:** check
+  `liveness.frame_frozen_s` in `Brain.state()` on the tank while it runs. If the
+  guard skips calls during normal operation, raise the value (keep it below
+  `grab_stale_after_s`).
+- **Decision age.** A VLM answer can arrive late (the call may take up to 60 s).
+  Its decision age is the call's latency plus the frame age when the frames were
+  read. If that is above `deliberate_max_decision_age_s` (default **15**), the
+  proposal is dropped: the slot is cleared, so the tank idles, and the last
+  decision in `Brain.state()` reads `ok: false`,
+  `error: "decision too old (N s)"`. This applies to every proposal (drive,
+  pan, tilt, stop); a late camera move is as stale as a late drive. The
+  rejection is logged at info, at most every 5 s. A missing frame age counts
+  as 0, so the latency alone is used.
+- **Mode changes** still clear the slot at once (#195), so a proposal from
+  before a switch to `human` is never resumed.
+
+| key (brain.yaml) | env var | default | meaning |
+|---|---|---|---|
+| `pending_drive_ttl_s` | `TANKIE_PENDING_DRIVE_TTL_S` | `2.0` | seconds a proposed drive stays in force (0 < x <= 30); an invalid value falls back to the default with a warning |
+| `deliberate_max_frame_age_s` | — | `2.5` | VLM call skipped and slot cleared when the newest distinct frame is older than this (keep below `grab_stale_after_s`) |
+| `deliberate_max_decision_age_s` | `TANKIE_DELIBERATE_MAX_DECISION_AGE_S` | `15.0` | a VLM proposal is dropped (slot cleared) when latency + frame age exceeds this (0 < x <= 120) |
+| `grab_stale_after_s` | `TANKIE_GRAB_STALE_S` | `3.0` | frames are not delivered once older than this |
+
 ## Configuration (issue #16)
 
 No network endpoints are hard-coded in the AI code.

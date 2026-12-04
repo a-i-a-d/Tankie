@@ -110,6 +110,26 @@ def test_recording_ui_bounds_are_accepted_by_the_brain():
             assert values[name] == bound, f"brain rejects the UI bound {name}={bound!r}"
 
 
+def test_pending_drive_ttl_ui_bounds_are_accepted_by_the_brain():
+    """#140: every bound the UI allows passes the brain's own check, unchanged."""
+    spec = BRAIN_FIELDS["pending_drive_ttl_s"]
+    for bound in (spec.lo, spec.hi):
+        values = {"pending_drive_ttl_s": bound}
+        brain_config._coerce_pending_drive_ttl(values)
+        assert values["pending_drive_ttl_s"] == bound, f"brain rejects UI bound {bound!r}"
+    assert spec.lo > 0 and spec.hi <= brain_config.PENDING_DRIVE_TTL_MAX_S
+
+
+def test_deliberate_max_decision_age_ui_bounds_are_accepted_by_the_brain():
+    """#140 (fix 1): every bound the UI allows passes the brain's own check, unchanged."""
+    spec = BRAIN_FIELDS["deliberate_max_decision_age_s"]
+    for bound in (spec.lo, spec.hi):
+        values = {"deliberate_max_decision_age_s": bound}
+        brain_config._coerce_deliberate_max_decision_age(values)
+        assert values["deliberate_max_decision_age_s"] == bound, f"brain rejects UI bound {bound!r}"
+    assert spec.lo > 0 and spec.hi <= brain_config.DELIBERATE_MAX_DECISION_AGE_MAX_S
+
+
 def test_recording_ui_bounds_are_inside_the_brain_limits():
     hz = BRAIN_FIELDS["record_human_hz"]
     assert 0 < hz.lo and hz.hi <= brain_config.RECORD_HUMAN_HZ_MAX

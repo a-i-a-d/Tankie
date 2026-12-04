@@ -32,8 +32,19 @@ deliberate_hz: 1                # conservative start; raise once the loop is sta
 deliberate_frames: 4
 # issue #109: the deliberation loop skips the VLM call (and clears the
 # pending slot) when the newest *distinct* camera frame is older than this —
-# a frozen camera must not drive a "motion" decision.
-deliberate_max_frame_age_s: 5.0
+# a frozen camera must not drive a "motion" decision. Keep it below
+# grab_stale_after_s (issue #140): FrameGrab already reports no frames at that
+# age, so a value at or above it can never trigger (the brain logs a warning).
+# 2.5 (issue #140): cam_low has ~2 s LL-HLS segments, so frozen_s() normally
+# climbs to ~2-2.5 s between bursts. Check frozen_s on the tank (Brain.state()
+# liveness.frame_frozen_s) and raise this a little if the guard fires too often.
+deliberate_max_frame_age_s: 2.5
+# issue #140: a VLM proposal is dropped (the pending slot is cleared, so the
+# tank idles) when its decision age exceeds this: the VLM latency plus the age
+# of the frames it was based on. A ~7 s warm call with ~2 s frames is ~9 s, so
+# 15 s keeps normal answers and drops late ones (the VLM timeout is 60 s).
+# Must be > 0 and <= 120. Env: TANKIE_DELIBERATE_MAX_DECISION_AGE_S.
+deliberate_max_decision_age_s: 15.0
 # A2 (#81): the VLM prompts are fully configurable — edit here to change
 # the phrasing without touching code. {task}, {state} and {frame_age} are
 # the only placeholders in the user template (all always provided).
@@ -52,6 +63,14 @@ deliberate_user_prompt_template: |
   Tank state: {state}
   Newest frame age: {frame_age}
   Decide the next action and respond with the JSON object.
+
+# --- pending drive TTL (issue #140) ---------------------------------------
+# A VLM decision takes ~7 s, so a drive proposed from older frames is no
+# longer a safe guide. The reflex loop expires a pending drive this many
+# seconds after it was proposed and idles (drive 0 0) until the next decision.
+# Pan/tilt are one-shot and are not affected. Must be > 0 and <= 30.
+# Env: TANKIE_PENDING_DRIVE_TTL_S.
+pending_drive_ttl_s: 2.0
 
 # --- camera (D5: LL-HLS cam_low is the brain's frame source) ---
 cam_url: http://tankie.local:8888/cam_low/index.m3u8   # LL-HLS; rtsp://tankie.local:8554/cam_low is the fallback (issue #107: rtsp:// is served by the cv2 path -- OpenCV handles RTSP natively; the HTTP fallback decodes real .ts segments via cv2.VideoCapture)

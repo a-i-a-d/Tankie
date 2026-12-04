@@ -276,6 +276,10 @@ class Brain:
                 pending_clear=self._pending.clear,
                 hz=self._cfg.reflex_hz,
                 modes=self._modes,
+                # #140: a pending drive older than the TTL is expired; the
+                # snapshot gives the action and its age from one lock.
+                pending_snapshot=getattr(self._pending, "snapshot", None),
+                pending_ttl_s=self._cfg.pending_drive_ttl_s,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("brain: ReflexLoop construction failed: %s", exc)
@@ -302,6 +306,8 @@ class Brain:
                 # issue #109: skip the VLM call when the newest distinct
                 # frame is older than this (frozen camera = no motion call).
                 max_frame_age_s=self._cfg.deliberate_max_frame_age_s,
+                # issue #140 (fix 1): drop a proposal whose decision age is too old.
+                max_decision_age_s=self._cfg.deliberate_max_decision_age_s,
                 modes=self._modes,
                 # #210: publish the state soon after each VLM decision.
                 on_decision=self._mark_state_dirty,
@@ -662,6 +668,7 @@ class Brain:
                 "reflex_hz": self._cfg.reflex_hz,
                 "deliberate_hz": self._cfg.deliberate_hz,
                 "deliberate_frames": self._cfg.deliberate_frames,
+                "pending_drive_ttl_s": self._cfg.pending_drive_ttl_s,
                 "bridge_socket": self._cfg.bridge_socket,
                 "state_file": self._cfg.state_file,
                 "task_file": self._cfg.task_file,
@@ -680,8 +687,8 @@ class Brain:
             return None
         if action is None:
             return None
-        set_at = self._safe_call(self._pending, "set_time")
-        age = round(time.time() - set_at, 3) if isinstance(set_at, (int, float)) else None
+        age = self._safe_call(self._pending, "age_s")  # #140: same clock as the TTL
+        age = round(age, 3) if isinstance(age, (int, float)) else None
         return {"action": action, "age_s": age}
 
     def _last_vlm(self) -> Optional[dict]:

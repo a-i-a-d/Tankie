@@ -126,6 +126,11 @@ BRAIN_FIELDS: Mapping[str, Field] = {
     "stt_model": Field("str", "whisper-1", pattern=_MODEL_NAME),
     "tts_model": Field("str", "qwen3-tts-0.6b-custom-voice", pattern=_MODEL_NAME),
     "reflex_hz": Field("int", 10, 1, 50),
+    # Pending drive TTL (#140): brain/config.py accepts (0, 30]; 0 would expire
+    # every drive before it runs, so the lower bound is just above zero.
+    "pending_drive_ttl_s": Field("float", 2.0, 0.1, 30.0),
+    # Max decision age (#140, fix 1): brain/config.py accepts (0, 120].
+    "deliberate_max_decision_age_s": Field("float", 15.0, 0.1, 120.0),
     "deliberate_hz": Field("int", 1, 1, 5),
     "timeouts.chat_s": Field("float", 5.0, 0.5, 60.0),
     "timeouts.vlm_chat_s": Field("float", 60.0, 5.0, 600.0),

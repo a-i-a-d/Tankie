@@ -15,8 +15,9 @@ Safety invariants enforced here:
     the sole writer of drive commands.
   * **Never raises** (invariant 4) — a dead VLM, a missing frame, an empty
     task, or a malformed reply is *data*, not an exception: it is logged and
-    the loop continues. A malformed reply leaves the pending slot unchanged
-    (the last good deliberation stays in force).
+    the loop continues. A malformed reply, a VLM error, or a missing task or
+    frame clears the pending slot (#101, #140), so a stale action does not
+    keep the tank moving.
   * **A4** — a ``say`` field in the Action is *logged only* for now; TTS
     wiring lands with T10.
   * **Control modes (#195)** — while the bridge's drive mode is not ``ai``
@@ -61,6 +62,9 @@ __all__ = [
 ]
 
 logger = logging.getLogger("brain.deliberate")
+
+# issue #140 (fix 1): minimum seconds between two "decision too old" log lines.
+_STALE_LOG_EVERY_S = 5.0
 
 # The default prompts (``DEFAULT_SYSTEM_PROMPT`` /
 # ``DEFAULT_USER_PROMPT_TEMPLATE``) live in ``brain.config`` — the single
@@ -239,13 +243,17 @@ class DeliberationLoop:
     Each tick:
       1. ``task = task_queue.current()`` — **no task -> sleep, no VLM call**
          (don't burn tokens idle).
-      2. ``frames = grabber.read_sequence(n)`` — **0 frames -> skip**.
+      2. ``frames = grabber.read_sequence(n)`` — **0 frames -> clear the
+         pending slot and skip** (#140: a camera dropout must not leave a
+         drive that resumes when frames return).
       3. ``state = read_state_file(state_file)`` (A3).
       4. ``messages = build_vlm_prompt(task, state)`` (A2: configurable).
       5. ``localai.chat(messages, images_b64=[...], task=task)``.
-      6. ``res["ok"]`` False -> **log + continue** (never raises).
+      6. ``res["ok"]`` False -> **log + clear the pending slot** (never raises).
       7. ``Action.model_validate_json(res["raw"])`` -> **ValidationError ->
-         log + ignore** (the pending slot keeps its previous value).
+         log + clear the pending slot** (#101).
+      6b. decision age (#140) = latency + the frame age at capture. Above
+         ``max_decision_age_s`` -> **drop: clear the slot, record it** (never set).
       8. success -> ``pending_action.set(action.model_dump())``.
 
     ``start()`` / ``stop()`` are idempotent. The loop never raises and never
@@ -264,9 +272,11 @@ class DeliberationLoop:
         frames: int = 4,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         user_prompt_template: str = DEFAULT_USER_PROMPT_TEMPLATE,
-        max_frame_age_s: float = 5.0,
+        max_frame_age_s: float = 2.5,
+        max_decision_age_s: float = 15.0,
         modes: Any = None,
         on_decision: Optional[Callable[[], None]] = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._grabber = grabber
         self._localai = localai
@@ -280,6 +290,12 @@ class DeliberationLoop:
         # issue #109: skip the VLM call when the newest distinct frame is
         # older than this (a frozen camera must not drive a motion decision).
         self._max_frame_age_s = max(0.0, float(max_frame_age_s))
+        # issue #140 (fix 1): a proposal whose decision age (VLM latency + the
+        # frame age at capture) exceeds this is dropped, and the slot is cleared.
+        self._max_decision_age_s = max(0.0, float(max_decision_age_s))
+        # Injected clock: VLM latency and the drop-log rate limit (tests use a fake).
+        self._clock = clock
+        self._last_stale_log: Optional[float] = None
         # #195: a ControlModeMonitor (or None = no mode gate, unit-test use).
         self._modes = modes
         # #210: called (no arguments, no lock held) after each VLM decision is
@@ -409,6 +425,20 @@ class DeliberationLoop:
         except Exception:  # noqa: BLE001
             pass
 
+    def _drop_stale_decision(self, *, latency_s: float, decision_age_s: float) -> None:
+        """Drop a too-old proposal: clear the slot and record why (issue #140, fix 1).
+
+        The info log is rate-limited (one line per 5 s). Never raises.
+        """
+        msg = f"decision too old ({decision_age_s:.1f} s)"
+        self._clear_pending()
+        now = self._clock()
+        if self._last_stale_log is None or now - self._last_stale_log >= _STALE_LOG_EVERY_S:
+            self._last_stale_log = now
+            logger.info("deliberate: %s > max_decision_age_s=%.1f; dropped the VLM "
+                        "proposal", msg, self._max_decision_age_s)
+        self._record_decision(latency_s=latency_s, ok=False, error=msg)
+
     def _mode_snapshot(self) -> Any:
         """The current control-mode snapshot, or ``None`` with no monitor wired.
 
@@ -437,9 +467,12 @@ class DeliberationLoop:
             self._clear_pending()
             return
 
-        # 2) frames — a real sequence (A1); empty -> skip.
+        # 2) frames — a real sequence (A1); empty -> skip. #140: clear the
+        #    pending slot too, so a drive from before a camera dropout does not
+        #    resume when frames come back before a new VLM decision.
         frames = self._read_frames()
         if not frames:
+            self._clear_pending()
             return
 
         # 2b) issue #109: frame age. The grabber knows how long the newest
@@ -478,10 +511,11 @@ class DeliberationLoop:
         images_b64 = [b for b in (frame_to_b64(f) for f in frames) if b is not None]
         if not images_b64:
             logger.warning("deliberate: no encodable frames; skipping VLM call")
+            self._clear_pending()  # #140: no usable frame -> no stale drive
             return
-        t_call = time.monotonic()
+        t_call = self._clock()
         res = self._localai.chat(messages, images_b64=images_b64, task=task)
-        latency_s = time.monotonic() - t_call
+        latency_s = self._clock() - t_call
         self.calls += 1
         # #195: the mode may have changed during the call. Drop the answer if
         # drive is no longer ai or the session changed (epoch), so a stale
@@ -515,6 +549,17 @@ class DeliberationLoop:
             # #101: no valid action this tick — clear any stale action so the
             # tank stops rather than coasting on the last proposal.
             self._clear_pending()
+            return
+
+        # 6b) issue #140 (fix 1): decision age = VLM latency + the age of the
+        #     frames the proposal was based on (frame_age_s, read in step 2b).
+        #     Unknown frame age -> latency alone. A too-old proposal of any kind
+        #     (drive, pan, tilt, stop) is dropped: the slot is cleared, so the
+        #     reflex loop idles. Pan/tilt get the same check: a late camera move
+        #     is as stale as a late drive.
+        decision_age_s = latency_s + (frame_age_s or 0.0)
+        if decision_age_s > self._max_decision_age_s:
+            self._drop_stale_decision(latency_s=latency_s, decision_age_s=decision_age_s)
             return
 
         # 7) write to the pending slot (latest deliberation wins).
