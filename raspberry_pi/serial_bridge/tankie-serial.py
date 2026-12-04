@@ -17,9 +17,12 @@ Usage:
   tankie-serial.py state
   tankie-serial.py watchdog-test              # drop keep-alive; ESP watchdog fires only if moving (start a slow drive first)
   tankie-serial.py wifi --ssid tankie-lan --pass hunter2 [--ip 192.168.178.126 --gateway 192.168.178.1]   (issue #56)
-  tankie-serial.py wifi --reset          # wipe stored WiFi config (issue #56)
+  tankie-serial.py wifi --reset          # clear the stored WiFi config; the OTA login is kept (issue #56, #201)
   tankie-serial.py wifi                  # query current ssid/mode/ip (issue #56)
   tankie-serial.py reboot                # reboot the ESP on demand (issue #56)
+  tankie-serial.py ota-auth --user Tankie   # set the ESP OTA login (issue #201); the
+                                         # password is prompted (no echo) or read from
+                                         # stdin, never taken from the command line
   tankie-serial.py raw --port /dev/ttyS0          # direct, no daemon
 
   --raw    Talk directly to the serial port (bypass the daemon).
@@ -34,6 +37,7 @@ maintenance_start: true and control_start (drive/camera: human) in
 """
 
 import argparse
+import getpass
 import json
 import os
 import socket
@@ -58,6 +62,27 @@ def load_config(path):
         with open(path) as f:
             cfg.update(yaml.safe_load(f) or {})
     return cfg
+
+
+def check_printable_ascii(name, value):
+    """Exit with an error unless value is printable ASCII (0x20..0x7e). The ESP
+    stores the bytes as sent, so anything else would be stored mangled (issue
+    #201). The value is never echoed."""
+    if not all(0x20 <= ord(ch) <= 0x7E for ch in value):
+        sys.exit(f"{name} must be printable ASCII only (0x20-0x7e)")
+
+
+def read_ota_password():
+    """Read the OTA password from the terminal (no echo) or from one line of
+    stdin. It is never a command-line argument, so `ps` cannot show it. It is
+    never printed."""
+    if sys.stdin.isatty():
+        password = getpass.getpass("OTA password: ")
+    else:
+        password = sys.stdin.readline().rstrip("\r\n")
+    if not password:
+        sys.exit("no OTA password given (prompt or stdin)")
+    return password
 
 
 def send_via_socket(cfg, cmd):
@@ -167,6 +192,9 @@ def main():
 
     sub.add_parser("reboot", help="reboot the ESP on demand (issue #56)")
 
+    oa = sub.add_parser("ota-auth", help="set the ESP OTA login (issue #201)")
+    oa.add_argument("--user", required=True, help="OTA user: 1-32 printable ASCII, no ':'")
+
     args = ap.parse_args()
 
     # Resolve config
@@ -216,6 +244,12 @@ def main():
             cmd = {"cmd": "get_wifi"}
     elif args.cmd == "reboot":
         cmd = {"cmd": "reboot"}
+    elif args.cmd == "ota-auth":
+        # The password is read here and sent once; it is not printed.
+        check_printable_ascii("--user", args.user)
+        password = read_ota_password()
+        check_printable_ascii("OTA password", password)
+        cmd = {"cmd": "set_ota_auth", "user": args.user, "password": password}
     else:
         ap.error(f"unknown command {args.cmd}")
 

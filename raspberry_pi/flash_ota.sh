@@ -73,6 +73,19 @@ if [ -f /etc/tankie/flash.env ]; then
   . /etc/tankie/flash.env
 fi
 
+# --- OTA login (issue #201) -------------------------------------------------
+# ElegantOTA and /ota/powersave use HTTP Basic auth (default Tankie/Tankie).
+# The Authorization header goes into a 0600 temp file that curl reads with
+# `-H @file`, so the password never shows up in the process list. It is never
+# printed. The file is removed on exit.
+case "${OTA_USER}" in
+  *:*|"") die "OTA_USER must be non-empty and must not contain ':' (issue #201)" ;;
+esac
+OTA_AUTH_HDR="$(mktemp)"
+trap 'rm -f "${OTA_AUTH_HDR}"' EXIT
+# shellcheck disable=SC2153  # OTA_PASS comes from flash.conf (sourced above)
+printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "${OTA_USER}" "${OTA_PASS}" | base64 -w0)" > "${OTA_AUTH_HDR}"
+
 # Derive the OTA API base (scheme://host[:port]) from the portal URL.
 # Strip a trailing path (e.g. "/update"); a bare host (no path) is used as-is.
 case "${OTA_URL}" in
@@ -109,7 +122,7 @@ fi
 preflight_device() {
   log "checking the device at ${OTA_BASE} …"
   local meta
-  meta="$(curl -fsS --max-time 8 "${OTA_BASE}/ota/metadata" 2>/dev/null)" \
+  meta="$(curl -H "@${OTA_AUTH_HDR}" -fsS --max-time 8 "${OTA_BASE}/ota/metadata" 2>/dev/null)" \
     || die "could not reach ${OTA_BASE}/ota/metadata — is the ESP on this network (AP or STA)?"
   log "device metadata: ${meta}"
 }
@@ -123,7 +136,7 @@ wait_for_reboot() {
   # 1) wait for it to go offline (grace period for the reboot to start).
   deadline=$(( $(date +%s) + 20 ))
   while [ "$(date +%s)" -lt "${deadline}" ]; do
-    if ! curl -fsS --max-time 3 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
+    if ! curl -H "@${OTA_AUTH_HDR}" -fsS --max-time 3 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
       break
     fi
     sleep 1
@@ -131,7 +144,7 @@ wait_for_reboot() {
   # 2) wait for it to come back online.
   deadline=$(( $(date +%s) + OTA_REBOOT_TIMEOUT ))
   while [ "$(date +%s)" -lt "${deadline}" ]; do
-    if curl -fsS --max-time 5 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
+    if curl -H "@${OTA_AUTH_HDR}" -fsS --max-time 5 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
       log "device is back online after the OTA reboot"
       return 0
     fi
@@ -154,7 +167,7 @@ ota_flash() {
   log "OTA ${mode}: uploading $(basename "${file}") (${size} bytes, md5 ${md5}${rate:+, rate-limited to ${rate}})"
 
   # Open the flash region (the device validates the MD5 before accepting data).
-  resp="$(curl -sS -w $'\n%{http_code}' --max-time 15 \
+  resp="$(curl -H "@${OTA_AUTH_HDR}" -sS -w $'\n%{http_code}' --max-time 15 \
     "${OTA_BASE}/ota/start?mode=${mode}&hash=${md5}")"
   code="${resp##*$'\n'}"
   body="${resp%$'\n'*}"
@@ -173,7 +186,7 @@ ota_flash() {
   # completes reliably (verified live).
   local rate_args=()
   [ -n "${rate}" ] && rate_args=(--limit-rate "${rate}")
-  resp="$(curl -sS -w $'\n%{http_code}' --max-time 600 \
+  resp="$(curl -H "@${OTA_AUTH_HDR}" -sS -w $'\n%{http_code}' --max-time 600 \
     "${rate_args[@]}" \
     -F "file=@${file};type=application/octet-stream" \
     "${OTA_BASE}/ota/upload")"
@@ -224,7 +237,7 @@ OTA_UPLOAD_RATE="${OTA_UPLOAD_RATE:-40k}"
 ota_powersave() {
   local on="$1"
   local resp code
-  resp="$(curl -sS -w $'\n%{http_code}' --max-time 5 \
+  resp="$(curl -H "@${OTA_AUTH_HDR}" -sS -w $'\n%{http_code}' --max-time 5 \
     "${OTA_BASE}/ota/powersave?on=${on}" 2>/dev/null)" || true
   code="${resp##*$'\n'}"
   if [ "${code}" = "200" ]; then

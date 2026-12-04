@@ -28,6 +28,8 @@ Protocol (NDJSON, one object per line, 921600 8N1):
                {"cmd":"reboot"}
                 (issue #56: push WiFi config over the serial link, query it,
                  or reboot the ESP on demand)
+               {"cmd":"set_ota_auth","user":"Tankie","password":"...","id":5}
+                (issue #201: the OTA login; acked by the ESP, no reboot)
 
 Client side (Unix socket, one JSON object per line; issue #193):
   {"cmd":"drive","speed":30,"steer":0,"src":"ui"}   src: brain|ai|ui|cli
@@ -172,10 +174,16 @@ EXPECTED_PROTO = 2
 CONTROL_MODES = ("ai", "human")
 # Socket commands that only the UI, or cli with maintenance mode on, may send
 # (never AI sources): network setup and reboot of the ESP.
-ADMIN_CMDS = ("set_wifi", "get_wifi", "reboot")
+# set_ota_auth (issue #201) is also admin: it is handled by _set_ota_auth(),
+# which waits for the ESP ack outside _mode_lock.
+ADMIN_CMDS = ("set_wifi", "get_wifi", "reboot", "set_ota_auth")
 # Camera commands: gated by the camera mode.
 CAMERA_CMDS = ("pan", "tilt", "pan-rel", "tilt-rel", "center", "sweep")
 
+
+def _printable_ascii(text):
+    """True when every character is printable ASCII (0x20..0x7e). Issue #201."""
+    return all(0x20 <= ord(ch) <= 0x7E for ch in text)
 
 def parse_control_start(cfg):
     """Validate control_start / maintenance_start (issue #193).
@@ -1060,6 +1068,39 @@ class Bridge:
         self.state.update(last_command={"cmd": "reboot"})
         return {"ok": True, "note": "ESP will reboot (link drops briefly)"}
 
+    def _set_ota_auth(self, src, cmd):
+        """set_ota_auth (issue #201): send the ESP its OTA login, id-correlated.
+
+        Gated like set_wifi: ui, or cli with maintenance mode on. The user and
+        password are forwarded field by field and are never logged or echoed:
+        the reply is {"ok": true} or an error that names no value. The ack is
+        awaited after _mode_lock is released (lock order, issue #193).
+        """
+        user = cmd.get("user")
+        password = cmd.get("password")
+        if not isinstance(user, str) or not isinstance(password, str):
+            return {"ok": False, "error": "set_ota_auth requires string user and password"}
+        # The ESP stores bytes as they arrive, so non-ASCII or control characters
+        # would be stored mangled (json.dumps escapes them). Refuse them here.
+        # The error names no value.
+        if not (_printable_ascii(user) and _printable_ascii(password)):
+            return {"ok": False,
+                    "error": "set_ota_auth: user and password must be printable ASCII only (0x20-0x7e)"}
+        payload = {"cmd": "set_ota_auth", "user": user, "password": password}
+        with self._cmd_waiter("set_ota_auth") as (cid, waiter):
+            with self._mode_lock:
+                if not (src == "ui" or (src == "cli" and self._maintenance)):
+                    return self._reject(
+                        "set_ota_auth is not allowed from src=%s (needs ui, or cli with maintenance mode on)"
+                        % src)
+                sent = self._send_line(dict(payload, id=cid))
+                if sent:
+                    self.state.update(last_command={"cmd": "set_ota_auth"})
+            result = self._ack_result("set_ota_auth", sent, waiter)
+        if result.get("ok"):
+            return {"ok": True}
+        return result
+
     @contextlib.contextmanager
     def _cmd_waiter(self, cmd_name):
         """Register a waiter for one acked command and always remove it.
@@ -1278,6 +1319,11 @@ class Bridge:
                             "watchdog-test needs src=cli with maintenance mode on (src=%s)" % src)
                 self._active_drive = None
             return {"ok": True, "note": "keep-alive disabled — the ESP watchdog fires within SERIAL_WATCHDOG_MS only if the last drive was non-zero (start a slow drive first)"}
+
+        elif c == "set_ota_auth":
+            # Issue #201: the same gate as the other admin commands (checked
+            # inside _set_ota_auth, under _mode_lock).
+            return self._set_ota_auth(src, cmd)
 
         elif c in ADMIN_CMDS:
             # Issue #56 commands, gated by issue #193: ui, or cli with

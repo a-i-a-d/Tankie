@@ -25,6 +25,12 @@ enum { HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_PATCH };
 
 // issue #133: test hooks (shared across all TUs via C++17 inline variables).
 inline std::string host_wsQueryParam = "";
+// issue #201: the HTTP Basic check. authenticate() returns host_wsAuthOk and
+// records the credentials it was asked about; requestAuthentication() sends 401.
+inline bool host_wsAuthOk = true;
+inline std::string host_lastAuthUser = "";
+inline std::string host_lastAuthPass = "";
+inline int host_authRequestCount = 0;
 inline int host_lastSendCode = 0;
 inline std::string host_lastSendBody = "";
 // issue #145: port-80 server bookkeeping - whether begin() ran, and the
@@ -53,6 +59,16 @@ class AsyncWebServerRequest {
     if (name != "on" || host_wsQueryParam.empty()) return nullptr;
     static const AsyncWebParameter p;
     return &p;
+  }
+  bool authenticate(const char* user, const char* pass) const {
+    host_lastAuthUser = user ? user : "";
+    host_lastAuthPass = pass ? pass : "";
+    return host_wsAuthOk;
+  }
+  void requestAuthentication(const char* realm = nullptr, const char* message = nullptr) {
+    (void)realm; (void)message;
+    host_authRequestCount++;
+    host_lastSendCode = 401;
   }
   bool hasParam(const String& name, bool post = false) const {
     (void)post;

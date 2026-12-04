@@ -31,7 +31,7 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
 - `tests/test_set_wifi.cpp` — the `set_wifi` / `get_wifi` / `reboot` serial
   commands (issue #56) against the REAL codec + EEPROM shim: a save lands the
   config in the EEPROM sector (read back via `wifiCfgLoad`) and sets the
-  reboot-pending flag, `reset:true` wipes the sector, malformed input
+  reboot-pending flag, `reset:true` clears the Wi-Fi fields (the OTA login is kept), malformed input
   (missing/empty ssid, oversized ssid/pass, bad ip/gateway) is rejected with
   no save, a full-cap (64-char ssid+pass) line is not truncated (`lineBuf_`
   128→256), and `get_wifi` returns ssid/mode/ip (no password).

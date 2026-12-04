@@ -39,21 +39,22 @@ bool WiFiManager::saveStoredConfig() {
   cfg.pass = _pass;
   cfg.ip = _ip;
   cfg.gateway = _gateway;
-  bool ok = wifiCfgSave(cfg);
+  bool ok = wifiCfgSaveWifi(cfg);   // keeps the stored OTA login (issue #201)
   Serial.printf("[WiFiManager] %s config to EEPROM sector 0x3FB000\n",
                 ok ? "saved" : "FAILED to save");
   return ok;
 }
 
-// Clear the stored configuration (factory reset): wipe the EEPROM sector
-// and the in-memory copy, so the next boot opens the config portal.
+// Clear the stored Wi-Fi configuration (portal factory reset): the Wi-Fi
+// fields in the EEPROM sector and the in-memory copy, so the next boot opens
+// the config portal. The OTA login is kept (issue #201).
 void WiFiManager::clearStoredConfig() {
-  wifiCfgWipe();
+  wifiCfgClearWifi();
   _ssid = String();
   _pass = String();
   _ip = String();
   _gateway = String();
-  Serial.println("[WiFiManager] stored config cleared (EEPROM sector wiped)");
+  Serial.println("[WiFiManager] stored Wi-Fi config cleared (OTA login kept)");
 }
 
 // ---------------------------------------------------------------------------
@@ -207,8 +208,8 @@ void WiFiManager::handleConfigPost(AsyncWebServerRequest* request) {
   }
 
   if (request->hasParam("reset", true)) {
-    // "Factory reset": wipe the stored network configuration (EEPROM sector).
-    Serial.println("[WiFiManager] reset requested - clearing stored config");
+    // "Factory reset": clear the stored Wi-Fi config (OTA login kept).
+    Serial.println("[WiFiManager] reset requested - clearing stored Wi-Fi config");
     clearStoredConfig();
   } else {
     saveStoredConfig();

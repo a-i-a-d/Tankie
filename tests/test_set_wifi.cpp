@@ -121,7 +121,7 @@ TEST(set_wifi_empty_ip_is_dhcp) {
 // ---------------------------------------------------------------------------
 // T2 — set_wifi (reset): sector wiped + reboot
 // ---------------------------------------------------------------------------
-TEST(set_wifi_reset_wipes_sector_and_reboots) {
+TEST(set_wifi_reset_clears_wifi_and_reboots) {
   resetWifi();
   // Seed a config first, then reset it.
   proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie-lan\",\"pass\":\"hunter2\"}");
@@ -132,7 +132,8 @@ TEST(set_wifi_reset_wipes_sector_and_reboots) {
   proto.injectLine("{\"cmd\":\"set_wifi\",\"reset\":true}");
   CHECK(proto.rebootPending());
   WifiCfg out2;
-  CHECK(!wifiCfgLoad(&out2));        // wiped -> blank again
+  CHECK(wifiCfgLoad(&out2));         // the blob stays (it holds the OTA login)...
+  CHECK(out2.ssid.length() == 0);    // ...but the Wi-Fi fields are cleared
 }
 
 TEST(set_wifi_reset_on_blank_sector_still_acks) {
@@ -343,4 +344,220 @@ TEST(begin_clears_reboot_pending) {
   CHECK(proto.rebootPending());
   proto.begin();
   CHECK(!proto.rebootPending());
+}
+
+// ---------------------------------------------------------------------------
+// set_ota_auth (issue #201): store the OTA login, apply it through the hook,
+// ack it, never echo the password, never reboot.
+// ---------------------------------------------------------------------------
+
+static std::string g_otaHookUser;
+static std::string g_otaHookPass;
+static int g_otaHookCalls = 0;
+static void recordOtaHook(const char* user, const char* pass) {
+  g_otaHookUser = user;
+  g_otaHookPass = pass;
+  g_otaHookCalls++;
+}
+
+// Fresh state for the OTA tests: blank EEPROM, hook recording, no reboot.
+static void resetOta() {
+  resetWifi();
+  proto.setOtaAuthHook(recordOtaHook);
+  g_otaHookUser.clear();
+  g_otaHookPass.clear();
+  g_otaHookCalls = 0;
+  host_restart_count = 0;
+  host_long_delay_count = 0;
+}
+
+// T1 - valid set: ack with the id echoed, stored, hook applied, no reboot.
+TEST(set_ota_auth_stores_and_applies) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"hunter22secret\",\"id\":9}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1,\"id\":9}"));
+  CHECK_EQ_INT(g_otaHookCalls, 1);
+  CHECK(g_otaHookUser == "alice");
+  CHECK(g_otaHookPass == "hunter22secret");
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  CHECK(user == "alice");
+  CHECK(pass == "hunter22secret");
+  // No reboot: the flag stays clear and the ESP is not restarted.
+  CHECK(!proto.rebootPending());
+  proto.loop();
+  CHECK_EQ_INT(host_restart_count, 0);
+  CHECK_EQ_INT(host_long_delay_count, 0);
+}
+
+// T2 - the password never appears in any line the ESP emits.
+TEST(set_ota_auth_never_echoes_password) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"hunter22secret\"}");
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"abc\"}");                 // rejected
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice:x\","
+                   "\"password\":\"hunter22secret\"}");      // rejected
+  proto.loop();                                              // state line
+  CHECK(!capturedContains("hunter22secret"));
+  CHECK(!capturedContains("abc\""));
+  CHECK(capturedContains("{\"type\":\"ack\",\"seq\":1}"));
+}
+
+// T3 - missing user / password -> missing error, nothing stored.
+TEST(set_ota_auth_missing_fields_are_errors) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"password\":\"hunter22secret\"}");
+  CHECK(capturedContains("\"code\":\"missing\""));
+  CHECK(capturedContains("\"field\":\"user\""));
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\"}");
+  CHECK(capturedContains("\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));   // nothing saved
+}
+
+// T4 - invalid values -> range error on the right field, nothing stored.
+TEST(set_ota_auth_invalid_values_are_errors) {
+  resetOta();
+  // user with ':'
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"a:b\",\"password\":\"hunter22\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  // empty user
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"\",\"password\":\"hunter22\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  // password too short
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"abc\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  // password 65 chars: over the cap, must not be cut to 64 and accepted
+  char pass65[OTA_MAX_PASS + 2];
+  memset(pass65, 'p', OTA_MAX_PASS + 1); pass65[OTA_MAX_PASS + 1] = '\0';
+  char line[256];
+  std::snprintf(line, sizeof(line), "{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"%s\"}", pass65);
+  proto.injectLine(line);
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  // user 33 chars
+  char user33[OTA_MAX_USER + 2];
+  memset(user33, 'u', OTA_MAX_USER + 1); user33[OTA_MAX_USER + 1] = '\0';
+  std::snprintf(line, sizeof(line), "{\"cmd\":\"set_ota_auth\",\"user\":\"%s\",\"password\":\"hunter22\"}", user33);
+  proto.injectLine(line);
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  // non-string password
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":1234}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+  CHECK(!proto.rebootPending());
+}
+
+// T5 - a Wi-Fi save keeps the OTA login, and an OTA save keeps the Wi-Fi.
+TEST(set_ota_auth_and_set_wifi_keep_each_other) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie-lan\",\"pass\":\"hunter2\"}");
+  CHECK(proto.rebootPending());
+  proto.begin();                       // a reboot would clear this; emulate the next boot
+  Serial.clearCapture();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"hunter22secret\"}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid == "tankie-lan");     // Wi-Fi kept
+  CHECK(out.otaUser == "alice");
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"other-lan\",\"pass\":\"hunter3\"}");
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid == "other-lan");
+  CHECK(out.otaUser == "alice");       // OTA login kept across the Wi-Fi save
+  CHECK(out.otaPass == "hunter22secret");
+}
+
+// T6 - set_wifi reset (factory reset) also clears the OTA login.
+TEST(set_wifi_reset_keeps_ota_login) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"hunter22secret\"}");
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie-lan\",\"pass\":\"hunter2\"}");
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"reset\":true}");
+  CHECK(proto.rebootPending());
+  // Wi-Fi is gone, but the OTA login survives a reset (issue #201 review).
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid.length() == 0);
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  CHECK(user == "alice");
+  CHECK(pass == "hunter22secret");
+}
+
+// T7 - the line from the real serial reader (the bridge's exact form).
+TEST(set_ota_auth_via_serial_reader) {
+  resetOta();
+  host_feed_serial("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"hunter22secret\",\"id\":3}\n");
+  proto.loop();
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1,\"id\":3}"));
+  CHECK(!capturedContains("hunter22secret"));
+  CHECK_EQ_INT(g_otaHookCalls, 1);
+}
+
+// ---------------------------------------------------------------------------
+// set_ota_auth escapes and encoding (issue #201 review). jsonGetString() drops
+// the backslash of any escape, so only \" and \\ may appear in the OTA fields.
+// ---------------------------------------------------------------------------
+
+// A \u escape would be stored as the text "u00e4": refuse it, store nothing.
+TEST(set_ota_auth_rejects_unicode_escape) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"p\\u00e4ssword\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK(!capturedContains("\"type\":\"ack\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+}
+
+// A \t escape would be stored as "t": refuse it, store nothing.
+TEST(set_ota_auth_rejects_tab_escape) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"pass\\tword\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+}
+
+// An escaped user is refused too (\u0069 would decode to "i").
+TEST(set_ota_auth_rejects_escaped_user) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"al\\u0069ce\","
+                   "\"password\":\"hunter22secret\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+}
+
+// Raw (unescaped) non-ASCII bytes in the password are refused as well.
+TEST(set_ota_auth_rejects_raw_non_ascii) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"p\xC3\xA4ssword\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+}
+
+// \" and \\ are the supported escapes: they decode to a quote and a backslash
+// and are stored exactly (password a"b\c).
+TEST(set_ota_auth_accepts_quote_and_backslash_escapes) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"a\\\"b\\\\c\"}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+  CHECK_EQ_INT(g_otaHookCalls, 1);
+  CHECK(g_otaHookPass == "a\"b\\c");
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  CHECK(pass == "a\"b\\c");
 }

@@ -36,7 +36,7 @@
 # validates the config/dependencies without touching the network (safe to run
 # anywhere, e.g. on a build box).
 #
-# Config (flash.conf): OTA_AP_SSID, OTA_AP_PASSWORD, OTA_URL,
+# Config (flash.conf): OTA_AP_SSID, OTA_AP_PASSWORD, OTA_URL, OTA_USER, OTA_PASS,
 #   FLASH_SERIAL_PORT (console capture port).
 # ---------------------------------------------------------------------------
 set -euo pipefail
@@ -142,16 +142,41 @@ root_ap_scan() {
 # means the firmware is still the old 3.x library and the OTA would fail.
 verify_endpoints() {
   local label="$1"
-  local ep code ok=0 fail=0
+  local ep code ok=0 fail=0 auth_hdr
+  # ElegantOTA (/ota/*, /update) needs the OTA login (issue #201). The header
+  # goes in a 0600 temp file, so the password stays out of the process list.
+  auth_hdr="$(mktemp)"
+  chmod 600 "${auth_hdr}"
+  # shellcheck disable=SC2064  # expand now: the file name is fixed
+  trap "rm -f '${auth_hdr}'" RETURN
+  # shellcheck disable=SC2153  # OTA_USER/OTA_PASS come from flash.conf (sourced above)
+  printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "${OTA_USER}" "${OTA_PASS}" | base64 -w0)" > "${auth_hdr}"
   log "${label}: verifying endpoints at ${OTA_BASE} …"
   for ep in "/" "/ota/metadata" "/update"; do
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "${OTA_BASE}${ep}" 2>/dev/null)" || code="000"
+    local -a auth=()
+    case "${ep}" in /ota/*|/update) auth=(-H "@${auth_hdr}") ;; esac
+    code="$(curl "${auth[@]}" -s -o /dev/null -w '%{http_code}' --max-time 8 "${OTA_BASE}${ep}" 2>/dev/null)" || code="000"
     if [ "${code}" = "200" ]; then
       ok=$((ok+1)); log "  [OK]   ${ep} -> ${code}"
     else
       fail=$((fail+1)); warn "  [FAIL] ${ep} -> ${code} (expected 200)"
     fi
   done
+  # Hardware check (issue #201): an UNAUTHENTICATED upload must be refused with
+  # 401 and must write nothing. The ESP is built with ElegantOTA's async server,
+  # which checks the login on every upload chunk. The 1 KB dummy is not a valid
+  # firmware image. A 200 here is a failure: the upload path is open.
+  local dummy
+  dummy="$(mktemp)"
+  head -c 1024 /dev/zero > "${dummy}"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 \
+    -F "file=@${dummy};type=application/octet-stream" "${OTA_BASE}/ota/upload" 2>/dev/null)" || code="000"
+  rm -f "${dummy}"
+  if [ "${code}" = "401" ]; then
+    ok=$((ok+1)); log "  [OK]   unauthenticated /ota/upload -> ${code} (refused)"
+  else
+    fail=$((fail+1)); warn "  [FAIL] unauthenticated /ota/upload -> ${code} (expected 401: the upload path must need the login)"
+  fi
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "${OTA_BASE}:8080/" 2>/dev/null)" || code="000"
   if [ "${code}" = "200" ]; then
     ok=$((ok+1)); log "  [OK]   :8080/ (config portal) -> ${code}"

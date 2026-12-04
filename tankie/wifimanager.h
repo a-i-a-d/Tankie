@@ -63,6 +63,8 @@ class WiFiManager {
   // EEPROM sector and schedules the reboot. Call from the config server's
   // (port 8080) "/" POST handler.
   void handleConfigPost(AsyncWebServerRequest* request);
+  // Factory reset of the Wi-Fi config (the POST reset=1 path). Keeps the OTA login.
+  void clearStoredConfig();            // factory reset of Wi-Fi only (OTA login kept)
 
   // Read-only access to the active configuration (for logging).
   const String& ssid() const { return _ssid; }
@@ -85,7 +87,6 @@ class WiFiManager {
   void startPortal();
   bool loadStoredConfig();             // EEPROM sector (single source of truth)
   bool saveStoredConfig();             // EEPROM sector (single source of truth)
-  void clearStoredConfig();            // factory reset (wipe EEPROM)
 };
 
 #endif  // _TANKIE_WIFIMANAGER_H_

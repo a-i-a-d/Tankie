@@ -90,3 +90,84 @@ TEST(ota_powersave_toggle_roundtrip) {
   otaPowersaveHandler(new AsyncWebServerRequest());
   CHECK(!host_otaSleepDisabled);
 }
+
+// ---------------------------------------------------------------------------
+// OTA login (issue #201): /ota/powersave needs the same credentials as
+// ElegantOTA, and the boot / runtime wiring hands them to ElegantOTA.setAuth.
+// ---------------------------------------------------------------------------
+#include <ElegantOTA.h>
+#include "wificfg.h"
+#include <EEPROM.h>   // host_eeprom_reset()
+
+// Defined in tankie.ino (compiled into the test binary).
+extern void applyOtaAuth(const char* user, const char* pass);
+extern void loadOtaAuth();
+
+// Restore the defaults the other tests rely on (auth passes, Tankie/Tankie).
+static void resetOtaAuth() {
+  host_wsAuthOk = true;
+  host_lastAuthUser.clear();
+  host_lastAuthPass.clear();
+  host_authRequestCount = 0;
+  host_eeprom_reset();
+  applyOtaAuth("Tankie", "Tankie");
+}
+
+// A request without valid credentials gets 401 and the sleep state is untouched.
+TEST(ota_powersave_requires_login) {
+  resetOta();
+  resetOtaAuth();
+  host_wsAuthOk = false;
+  host_wsQueryParam = "false";
+  otaPowersaveHandler(new AsyncWebServerRequest());
+  CHECK_EQ_INT(host_authRequestCount, 1);
+  CHECK_EQ_INT(host_lastSendCode, 401);
+  CHECK(!host_otaSleepDisabled);
+  resetOtaAuth();
+}
+
+// The handler checks the credentials that were applied (not the defaults).
+TEST(ota_powersave_checks_applied_credentials) {
+  resetOta();
+  resetOtaAuth();
+  applyOtaAuth("alice", "hunter22secret");
+  host_wsQueryParam = "false";
+  otaPowersaveHandler(new AsyncWebServerRequest());
+  CHECK(host_lastAuthUser == "alice");
+  CHECK(host_lastAuthPass == "hunter22secret");
+  CHECK_EQ_INT(host_lastSendCode, 200);
+  CHECK(host_otaSleepDisabled);
+  resetOtaAuth();
+}
+
+// applyOtaAuth hands the login to ElegantOTA (the runtime change path).
+TEST(ota_apply_sets_elegantota_login) {
+  resetOtaAuth();
+  host_otaAuthSetCalls = 0;
+  applyOtaAuth("alice", "hunter22secret");
+  CHECK_EQ_INT(host_otaAuthSetCalls, 1);
+  CHECK(host_otaAuthUser == "alice");
+  CHECK(host_otaAuthPass == "hunter22secret");
+  resetOtaAuth();
+}
+
+// Boot with nothing stored: the defaults Tankie/Tankie.
+TEST(ota_boot_blank_uses_defaults) {
+  resetOtaAuth();
+  applyOtaAuth("x", "xxxxxx");   // make sure boot really sets it
+  host_eeprom_reset();
+  loadOtaAuth();
+  CHECK(host_otaAuthUser == "Tankie");
+  CHECK(host_otaAuthPass == "Tankie");
+  resetOtaAuth();
+}
+
+// Boot with a stored login: that login is applied.
+TEST(ota_boot_applies_stored_login) {
+  resetOtaAuth();
+  CHECK(wifiCfgSaveOtaAuth("alice", "hunter22secret"));
+  loadOtaAuth();
+  CHECK(host_otaAuthUser == "alice");
+  CHECK(host_otaAuthPass == "hunter22secret");
+  resetOtaAuth();
+}
