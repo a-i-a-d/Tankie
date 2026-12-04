@@ -17,7 +17,7 @@ Usage:
   tankie-serial.py state
   tankie-serial.py watchdog-test              # drop keep-alive; ESP watchdog fires only if moving (start a slow drive first)
   tankie-serial.py wifi --ssid tankie-lan --pass hunter2 [--ip 192.168.178.126 --gateway 192.168.178.1]   (issue #56)
-  tankie-serial.py wifi --reset          # wipe stored WiFi config (issue #56)
+  tankie-serial.py wifi --reset          # clear the stored WiFi config; the OTA login is kept (issue #56, #201)
   tankie-serial.py wifi                  # query current ssid/mode/ip (issue #56)
   tankie-serial.py reboot                # reboot the ESP on demand (issue #56)
   tankie-serial.py ota-auth --user Tankie   # set the ESP OTA login (issue #201); the
@@ -62,6 +62,14 @@ def load_config(path):
         with open(path) as f:
             cfg.update(yaml.safe_load(f) or {})
     return cfg
+
+
+def check_printable_ascii(name, value):
+    """Exit with an error unless value is printable ASCII (0x20..0x7e). The ESP
+    stores the bytes as sent, so anything else would be stored mangled (issue
+    #201). The value is never echoed."""
+    if not all(0x20 <= ord(ch) <= 0x7E for ch in value):
+        sys.exit(f"{name} must be printable ASCII only (0x20-0x7e)")
 
 
 def read_ota_password():
@@ -238,8 +246,10 @@ def main():
         cmd = {"cmd": "reboot"}
     elif args.cmd == "ota-auth":
         # The password is read here and sent once; it is not printed.
-        cmd = {"cmd": "set_ota_auth", "user": args.user,
-               "password": read_ota_password()}
+        check_printable_ascii("--user", args.user)
+        password = read_ota_password()
+        check_printable_ascii("OTA password", password)
+        cmd = {"cmd": "set_ota_auth", "user": args.user, "password": password}
     else:
         ap.error(f"unknown command {args.cmd}")
 

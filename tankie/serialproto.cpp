@@ -428,12 +428,13 @@ static bool validIpv4(const char* ip) {
 void SerialProto::handleSetWifi(const char* line) {
   // Issue #56: store the WiFi config in the EEPROM sector (wificfg.h) and
   // reboot to apply - the exact same path the config portal uses. A
-  // "reset":true variant wipes the stored config (factory reset).
+  // "reset":true variant clears the stored Wi-Fi config (factory reset). The
+  // OTA login is kept (issue #201 review).
 
-  // --- reset variant: wipe the stored config ----------------------------
+  // --- reset variant: clear the Wi-Fi config ------------------------------
   bool reset = false;
   if (jsonGetBool(line, "reset", &reset) && reset) {
-    if (!wifiCfgWipe()) {
+    if (!wifiCfgClearWifi()) {
       emitError("range", "reset");   // EEPROM write failed
       return;
     }
@@ -504,6 +505,30 @@ void SerialProto::handleGetWifi() {
 // set_ota_auth (issue #201)
 // ---------------------------------------------------------------------------
 
+// Issue #201 (review): jsonGetString() keeps only the character after a
+// backslash, so "\u00e4" would be stored as "u00e4" and "\t" as "t". For the
+// OTA fields only the escapes \" and \\ are accepted (the bridge's JSON encoder
+// produces only these for a quote and a backslash). Any other escape, or a
+// value that is not a string, returns false, and the caller answers range.
+static bool otaJsonFieldEscapesOk(const char* json, const char* key) {
+  const char* k = SerialProto::findTopLevelKey(json, key);
+  if (!k) return false;
+  const char* p = k + strlen(key) + 2;   // past the key's closing quote
+  while (*p == ' ' || *p == '\t') p++;
+  if (*p != ':') return false;
+  p++;
+  while (*p == ' ' || *p == '\t') p++;
+  if (*p != '"') return false;
+  for (p++; *p && *p != '"'; p++) {
+    if (*p == '\\') {
+      const char e = p[1];
+      if (e != '"' && e != '\\') return false;   // any other escape: refuse
+      p++;                                         // skip the escaped character
+    }
+  }
+  return *p == '"';
+}
+
 void SerialProto::handleSetOtaAuth(const char* line) {
   // Store the OTA login in the EEPROM config blob and apply it now (no reboot).
   // Never print or echo user/pass: the reply is only an ack or an error.
@@ -516,6 +541,8 @@ void SerialProto::handleSetOtaAuth(const char* line) {
   if (!findTopLevelKey(line, "password")) { emitError("missing", "password"); return; }
   if (!jsonGetString(line, "password", pass, sizeof(pass))) { emitError("range", "password"); return; }
 
+  if (!otaJsonFieldEscapesOk(line, "user")) { emitError("range", "user"); return; }
+  if (!otaJsonFieldEscapesOk(line, "password")) { emitError("range", "password"); return; }
   if (!otaUserValid(user)) { emitError("range", "user"); return; }
   if (!otaPassValid(pass)) { emitError("range", "password"); return; }
 

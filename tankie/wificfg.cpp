@@ -260,18 +260,10 @@ void wifiCfgOtaAuthOrDefault(String* user, String* pass) {
   }
 }
 
-bool wifiCfgWipe() {
-  // Blank the whole sector (all 0xFF) so the config is gone and the next
-  // boot falls back to the config portal.
-  EEPROM.begin(WIFICFG_SECTOR_SIZE);
-  uint8_t* data = EEPROM.getDataPtr();
-  if (!data) {
-    Serial.println("[wificfg] EEPROM.begin failed (wipe)");
-    return false;
-  }
-  memset(data, 0xFF, WIFICFG_SECTOR_SIZE);
-  bool ok = EEPROM.commit();
-  EEPROM.end();
-  if (!ok) Serial.println("[wificfg] EEPROM.commit failed (wipe)");
-  return ok;
+bool wifiCfgClearWifi() {
+  // An empty Wi-Fi config (empty SSID = "no config", so the next boot opens the
+  // portal). wifiCfgSaveWifi() keeps the stored OTA login, so a reset never
+  // resets it (issue #201 review).
+  WifiCfg empty;
+  return wifiCfgSaveWifi(empty);
 }

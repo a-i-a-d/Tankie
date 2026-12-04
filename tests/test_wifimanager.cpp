@@ -21,6 +21,7 @@
 #include <Arduino.h>
 #include <EEPROM.h>
 #include "wificfg.h"
+#include "wifimanager.h"
 
 #include <cstdint>
 #include <cstring>
@@ -217,9 +218,10 @@ TEST(wificfg_eeprom_wipe_clears_config) {
   WifiCfg in = sampleCfg();
   CHECK(wifiCfgSave(in));
 
-  CHECK(wifiCfgWipe());
+  CHECK(wifiCfgClearWifi());
   WifiCfg out;
-  CHECK(!wifiCfgLoad(&out));   // wiped -> blank again
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid.length() == 0);   // Wi-Fi cleared
 }
 
 TEST(wificfg_eeprom_survives_fs_ota_wipe) {
@@ -396,14 +398,37 @@ TEST(wificfg_save_wifi_on_v1_blob_upgrades_it) {
   CHECK(out.otaUser.length() == 0);   // no login was stored: still the defaults
 }
 
-TEST(wificfg_wipe_clears_ota_login) {
+TEST(wificfg_clear_wifi_keeps_ota_login) {
   host_eeprom_reset();
   CHECK(wifiCfgSaveOtaAuth("alice", "hunter22secret"));
-  CHECK(wifiCfgWipe());
+  WifiCfg wifi = sampleCfg();
+  CHECK(wifiCfgSaveWifi(wifi));
+  CHECK(wifiCfgClearWifi());
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid.length() == 0);
+  CHECK(out.pass.length() == 0);
   String user, pass;
   wifiCfgOtaAuthOrDefault(&user, &pass);
-  CHECK(user == "Tankie");
-  CHECK(pass == "Tankie");
+  CHECK(user == "alice");          // reset never clears the OTA login
+  CHECK(pass == "hunter22secret");
+}
+
+// The config-portal reset (POST reset=1) runs WiFiManager::clearStoredConfig().
+TEST(portal_reset_keeps_ota_login) {
+  host_eeprom_reset();
+  CHECK(wifiCfgSaveOtaAuth("alice", "hunter22secret"));
+  WifiCfg wifi = sampleCfg();
+  CHECK(wifiCfgSaveWifi(wifi));
+  WiFiManager wm;
+  wm.clearStoredConfig();
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid.length() == 0);
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  CHECK(user == "alice");
+  CHECK(pass == "hunter22secret");
 }
 
 TEST(otaauth_user_rules) {

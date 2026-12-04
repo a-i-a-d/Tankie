@@ -147,6 +147,32 @@ res = b._dispatch({"cmd": "set_ota_auth", "user": USER, "password": SECRET, "src
 check(res.get("ok") is False and "no ack" in res.get("error", ""), "timeout reply: " + repr(res))
 ESP_REPLY["mode"] = "ack"
 
+# --- printable ASCII only (issue #201 review) --------------------------------
+print("P1: non-ASCII and control characters are refused before anything is sent")
+BAD = [
+    ("non-ASCII password", USER, "p\u00e4ssword"),
+    ("tab in password", USER, "pass\tword"),
+    ("newline in password", USER, "pass\nword1"),
+    ("DEL in password", USER, "pass\x7fword"),
+    ("non-ASCII user", "\u00e4lice", SECRET),
+    ("control char in user", "al\x01ce", SECRET),
+]
+for label, bad_user, bad_pass in BAD:
+    sent.clear()
+    res = b._dispatch({"cmd": "set_ota_auth", "user": bad_user,
+                       "password": bad_pass, "src": "ui"})
+    check(res.get("ok") is False and "printable ASCII" in res.get("error", ""),
+          "%s refused: %r" % (label, res))
+    check(sent == [], "%s: nothing sent to the serial port" % label)
+    check(bad_pass not in res.get("error", "") and bad_user not in res.get("error", ""),
+          "%s: the error names no value" % label)
+
+print("P2: quote and backslash are printable and pass through unchanged")
+sent.clear()
+res = b._dispatch({"cmd": "set_ota_auth", "user": USER, "password": 'a"b\\c', "src": "ui"})
+check(res == {"ok": True}, "accepted: " + repr(res))
+check(sent and sent[-1].get("password") == 'a"b\\c', "forwarded unchanged: " + repr(sent))
+
 # --- no password in logs or state -------------------------------------------
 print("L1: the password is absent from the logs and from state.json")
 state_path = b.state.path

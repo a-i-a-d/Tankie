@@ -278,7 +278,8 @@ bash raspberry_pi/flash_ota.sh
 
 OTA needs a login (issue #201). The default is `Tankie` / `Tankie` on the ESP
 and in `conf/flash.conf`. **Change the defaults.** Set the ESP login with
-`tankie-serial.py ota-auth --user <name>` (maintenance mode on), then set
+`tankie-serial.py ota-auth --user <name>` (maintenance mode on; a Wi-Fi reset does not
+change the login, see [docs/ota.md](../docs/ota.md#forgotten-ota-password) for recovery), then set
 `OTA_USER` / `OTA_PASS` in `conf/flash.conf` or `/etc/tankie/flash.env`.
 `flash_ota.sh` sends the login as an `Authorization` header from a 0600 temp
 file, so it never shows in `ps`, and it does not print it. See

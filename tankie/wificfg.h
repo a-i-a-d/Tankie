@@ -117,8 +117,10 @@ bool wifiCfgSaveOtaAuth(const char* user, const char* pass);
 // none are stored (blank or corrupt sector, or a version-1 blob).
 void wifiCfgOtaAuthOrDefault(String* user, String* pass);
 
-// Wipe the EEPROM sector (erase, leave blank). Returns true on success.
-// This also clears the OTA credentials (back to the defaults).
-bool wifiCfgWipe();
+// Factory reset of the Wi-Fi part only: blank the SSID/pass/ip/gateway and
+// keep the stored OTA login (issue #201). Used by the config-portal reset and
+// by set_wifi reset:true. No reset path clears the OTA login: it can only be
+// changed with set_ota_auth. Returns true on success.
+bool wifiCfgClearWifi();
 
 #endif  // _TANKIE_WIFICFG_H_

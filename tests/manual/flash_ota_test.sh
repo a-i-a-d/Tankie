@@ -162,6 +162,21 @@ verify_endpoints() {
       fail=$((fail+1)); warn "  [FAIL] ${ep} -> ${code} (expected 200)"
     fi
   done
+  # Hardware check (issue #201): an UNAUTHENTICATED upload must be refused with
+  # 401 and must write nothing. The ESP is built with ElegantOTA's async server,
+  # which checks the login on every upload chunk. The 1 KB dummy is not a valid
+  # firmware image. A 200 here is a failure: the upload path is open.
+  local dummy
+  dummy="$(mktemp)"
+  head -c 1024 /dev/zero > "${dummy}"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 \
+    -F "file=@${dummy};type=application/octet-stream" "${OTA_BASE}/ota/upload" 2>/dev/null)" || code="000"
+  rm -f "${dummy}"
+  if [ "${code}" = "401" ]; then
+    ok=$((ok+1)); log "  [OK]   unauthenticated /ota/upload -> ${code} (refused)"
+  else
+    fail=$((fail+1)); warn "  [FAIL] unauthenticated /ota/upload -> ${code} (expected 401: the upload path must need the login)"
+  fi
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "${OTA_BASE}:8080/" 2>/dev/null)" || code="000"
   if [ "${code}" = "200" ]; then
     ok=$((ok+1)); log "  [OK]   :8080/ (config portal) -> ${code}"

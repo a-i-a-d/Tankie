@@ -121,7 +121,7 @@ TEST(set_wifi_empty_ip_is_dhcp) {
 // ---------------------------------------------------------------------------
 // T2 — set_wifi (reset): sector wiped + reboot
 // ---------------------------------------------------------------------------
-TEST(set_wifi_reset_wipes_sector_and_reboots) {
+TEST(set_wifi_reset_clears_wifi_and_reboots) {
   resetWifi();
   // Seed a config first, then reset it.
   proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie-lan\",\"pass\":\"hunter2\"}");
@@ -132,7 +132,8 @@ TEST(set_wifi_reset_wipes_sector_and_reboots) {
   proto.injectLine("{\"cmd\":\"set_wifi\",\"reset\":true}");
   CHECK(proto.rebootPending());
   WifiCfg out2;
-  CHECK(!wifiCfgLoad(&out2));        // wiped -> blank again
+  CHECK(wifiCfgLoad(&out2));         // the blob stays (it holds the OTA login)...
+  CHECK(out2.ssid.length() == 0);    // ...but the Wi-Fi fields are cleared
 }
 
 TEST(set_wifi_reset_on_blank_sector_still_acks) {
@@ -473,14 +474,20 @@ TEST(set_ota_auth_and_set_wifi_keep_each_other) {
 }
 
 // T6 - set_wifi reset (factory reset) also clears the OTA login.
-TEST(set_wifi_reset_clears_ota_login) {
+TEST(set_wifi_reset_keeps_ota_login) {
   resetOta();
   proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\",\"password\":\"hunter22secret\"}");
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie-lan\",\"pass\":\"hunter2\"}");
   proto.injectLine("{\"cmd\":\"set_wifi\",\"reset\":true}");
+  CHECK(proto.rebootPending());
+  // Wi-Fi is gone, but the OTA login survives a reset (issue #201 review).
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid.length() == 0);
   String user, pass;
   wifiCfgOtaAuthOrDefault(&user, &pass);
-  CHECK(user == "Tankie");
-  CHECK(pass == "Tankie");
+  CHECK(user == "alice");
+  CHECK(pass == "hunter22secret");
 }
 
 // T7 - the line from the real serial reader (the bridge's exact form).
@@ -491,4 +498,66 @@ TEST(set_ota_auth_via_serial_reader) {
   CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1,\"id\":3}"));
   CHECK(!capturedContains("hunter22secret"));
   CHECK_EQ_INT(g_otaHookCalls, 1);
+}
+
+// ---------------------------------------------------------------------------
+// set_ota_auth escapes and encoding (issue #201 review). jsonGetString() drops
+// the backslash of any escape, so only \" and \\ may appear in the OTA fields.
+// ---------------------------------------------------------------------------
+
+// A \u escape would be stored as the text "u00e4": refuse it, store nothing.
+TEST(set_ota_auth_rejects_unicode_escape) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"p\\u00e4ssword\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK(!capturedContains("\"type\":\"ack\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+}
+
+// A \t escape would be stored as "t": refuse it, store nothing.
+TEST(set_ota_auth_rejects_tab_escape) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"pass\\tword\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+}
+
+// An escaped user is refused too (\u0069 would decode to "i").
+TEST(set_ota_auth_rejects_escaped_user) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"al\\u0069ce\","
+                   "\"password\":\"hunter22secret\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"user\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+}
+
+// Raw (unescaped) non-ASCII bytes in the password are refused as well.
+TEST(set_ota_auth_rejects_raw_non_ascii) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"p\xC3\xA4ssword\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"password\""));
+  CHECK_EQ_INT(g_otaHookCalls, 0);
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));
+}
+
+// \" and \\ are the supported escapes: they decode to a quote and a backslash
+// and are stored exactly (password a"b\c).
+TEST(set_ota_auth_accepts_quote_and_backslash_escapes) {
+  resetOta();
+  proto.injectLine("{\"cmd\":\"set_ota_auth\",\"user\":\"alice\","
+                   "\"password\":\"a\\\"b\\\\c\"}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+  CHECK_EQ_INT(g_otaHookCalls, 1);
+  CHECK(g_otaHookPass == "a\"b\\c");
+  String user, pass;
+  wifiCfgOtaAuthOrDefault(&user, &pass);
+  CHECK(pass == "a\"b\\c");
 }

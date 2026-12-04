@@ -60,7 +60,7 @@ the request's `id` never confirms that request.
 `set_wifi` / `get_wifi` / `reboot` let the Pi — or a Pi-only agent — re-network
 and restart the tank over the serial link without a browser. `set_wifi` stores
 the WiFi config (ssid / pass / optional static ip + gateway, or `reset:true` to
-wipe it) in the **same reserved EEPROM sector `0x3FB000`** the config portal
+clear the Wi-Fi fields; the OTA login is kept) in the **same reserved EEPROM sector `0x3FB000`** the config portal
 uses (see [wifi-config.md](wifi-config.md)) and reboots to apply — the exact
 same path, so the web and serial config paths behave identically. `get_wifi`
 echoes the current `ssid` / `mode` / `ip` (no password). `reboot` restarts the
@@ -72,7 +72,8 @@ protocol since proto 1.
 `/update` and `/ota/*`, both HTTP Basic). `user` is 1–32 printable ASCII
 characters with no `:`; `password` is 4–64 printable ASCII characters. It is
 stored in the EEPROM config sector (the same blob as the Wi-Fi config, so a
-Wi-Fi change keeps it, and `set_wifi reset:true` resets it to the default) and
+Wi-Fi change and a `set_wifi reset:true` both keep it, so only `set_ota_auth`
+changes it) and
 applied at once, **without a reboot**. The ESP answers with the usual ack (or an
 `error` with `code:"range"` and `field:"user"` or `"password"`, or
 `code:"missing"`), and it never echoes the password. The defaults are

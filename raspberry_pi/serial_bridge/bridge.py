@@ -181,6 +181,10 @@ ADMIN_CMDS = ("set_wifi", "get_wifi", "reboot", "set_ota_auth")
 CAMERA_CMDS = ("pan", "tilt", "pan-rel", "tilt-rel", "center", "sweep")
 
 
+def _printable_ascii(text):
+    """True when every character is printable ASCII (0x20..0x7e). Issue #201."""
+    return all(0x20 <= ord(ch) <= 0x7E for ch in text)
+
 def parse_control_start(cfg):
     """Validate control_start / maintenance_start (issue #193).
 
@@ -1076,6 +1080,12 @@ class Bridge:
         password = cmd.get("password")
         if not isinstance(user, str) or not isinstance(password, str):
             return {"ok": False, "error": "set_ota_auth requires string user and password"}
+        # The ESP stores bytes as they arrive, so non-ASCII or control characters
+        # would be stored mangled (json.dumps escapes them). Refuse them here.
+        # The error names no value.
+        if not (_printable_ascii(user) and _printable_ascii(password)):
+            return {"ok": False,
+                    "error": "set_ota_auth: user and password must be printable ASCII only (0x20-0x7e)"}
         payload = {"cmd": "set_ota_auth", "user": user, "password": password}
         with self._cmd_waiter("set_ota_auth") as (cid, waiter):
             with self._mode_lock:

@@ -62,6 +62,22 @@ it is never printed. The new login applies at once, with no reboot. The user is
 1–32 printable characters with no `:`, and the password is 4–64 printable
 characters. Use the new values in `flash.conf` for the next `flash_ota.sh` run.
 
+No reset clears the OTA login. The config-portal reset (POST `reset=1` on :8080)
+and `set_wifi reset:true` clear only the Wi-Fi settings. Only `set_ota_auth`
+changes the login.
+
+### Forgotten OTA password
+Recover it the same way: with the Pi's bridge, maintenance mode on, run
+`tankie-serial.py ota-auth --user <name>` and enter the new password. The config
+tab (#199) will do this later. The ESP has no read-back, so the password cannot
+be shown. Set the new values in `flash.conf` too.
+
+If the Pi is not available, the only path left is a physical one, and it is
+**not tested here**: erase the config sector over USB, e.g.
+`esptool.py --port /dev/ttyUSB0 erase_region 0x3FB000 0x1000`. The login falls
+back to `Tankie`/`Tankie`, and the Wi-Fi settings are gone too, so set them again
+(over serial or the portal). Do this only with the tank on the bench.
+
 > **Why this survives:** the WiFi config is stored in the reserved EEPROM
 > flash sector `0x3FB000`, outside the LittleFS data partition, so an
 > fs-OTA (even a failed one) does not wipe the network config — see

@@ -15,7 +15,7 @@
 //   {"cmd":"stop"}
 //   {"cmd":"set_wifi","ssid":"tankie-lan","pass":"hunter2","ip":"192.168.178.126","gateway":"192.168.178.1"}
 //        (issue #56: store the WiFi config in the EEPROM sector and reboot
-//         to apply; "reset":true wipes the stored config)
+//         to apply; "reset":true clears the stored WiFi config, not the OTA login)
 //   {"cmd":"get_wifi"}                  (issue #56: echo ssid/mode/ip)
 //   {"cmd":"reboot"}                    (issue #56: reboot the ESP on demand,
 //        e.g. so a Pi-only agent can restart the tank without power-cycling)
