@@ -79,6 +79,30 @@ re-arms on the next `drive`/`stop`;
 seq-based acks so a dead link is detectable; a hello/proto handshake catches
 firmware/Pi mismatches. Non-JSON lines (debug output) are ignored.
 
+**Field parsing** (issue #159):
+
+- **Absent vs. invalid.** A field that is not in the line is *absent*. A field
+  that is present but whose value is not an integer (`"speed":"50"`, `"speed":abc`,
+  `"speed":true`) or is outside the C `int` range (−2147483648…2147483647, e.g.
+  `"speed":4294967551`) is *invalid*: it is never wrapped or truncated.
+- **Invalid values are rejected.** The ESP8266 emits `{"type":"error","code":"range","field":F}`
+  for the first invalid field (for `drive`: `speed`, then `steer`) and does **not**
+  run the command. `drive` with an invalid `steer` is not applied even if `speed` is
+  valid.
+- **Partial `drive`:** `drive` needs at least one of `speed` / `steer`. If one of
+  them is **absent**, that axis is set to **0** (not kept at its previous value) —
+  e.g. `{"cmd":"drive","speed":50}` drives straight at 50 and stops steering. Send
+  both fields to control both axes. This is the intended behaviour and is unchanged.
+  Only a truly absent key triggers it; an invalid value does not (see above).
+- **Missing required fields** (`pan`/`tilt`/`pan-rel`/`tilt-rel`/`sweep`/`set_stream`)
+  are still reported as `"code":"missing"`.
+- **Strings** may contain backslash escapes; the parser skips the escaped byte
+  and does not decode `\uXXXX`. A backslash at the very end of a line is an
+  unterminated string, so keys after it are absent.
+- **Outgoing strings:** the `ssid` in a `wifi` line is JSON-escaped (`"` → `\"`,
+  `\` → `\\`, other control characters → `\u00XX`). An overlong SSID is truncated
+  so the line stays valid JSON.
+
 ## Steer sign convention
 
 **Steer sign convention** ([issue #85](https://github.com/a-i-a-d/Tankie/issues/85)):

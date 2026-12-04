@@ -20,7 +20,10 @@
 #include "serialproto.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
+#include "netstate.h"
 
 // The two motors, exactly as tankie.ino wires them (shared STBY).
 static Motor mLeft(AIN1, AIN2, PWMA, STBY);
@@ -706,4 +709,213 @@ TEST(issue110_existing_valid_lines_parse_identically) {
   resetProto();
   proto.injectLine("{\"cmd\":\"drive\",\"speed\":-80,\"steer\":0}");
   CHECK(proto.speed() == -80);
+}
+
+// ===========================================================================
+// Issue #159 — JSON extractor hardening (OOB read, int overflow, escaping)
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// Trailing backslash. The lookups below are for keys that are ABSENT, so the
+// scanner must walk through the string that ends in '\' before giving up.
+// The exact-size heap buffer (strlen+1, NUL included) ends right at the
+// backslash, so a read past the NUL lies outside the allocation (visible
+// under ASan/valgrind; run_tests.sh has no sanitizer).
+// ---------------------------------------------------------------------------
+TEST(issue159_trailing_backslash_absent_key_scan_stops_at_nul) {
+  const char* src = "{\"cmd\":\"drive\",\"note\":\"abc\\";   // ends in '\'
+  size_t n = strlen(src);
+  char* exact = (char*)malloc(n + 1);
+  CHECK(exact != nullptr);
+  if (!exact) return;
+  memcpy(exact, src, n + 1);
+  CHECK(SerialProto::findTopLevelKey(exact, "steer") == nullptr);
+  CHECK(SerialProto::findTopLevelKey(exact, "speed") == nullptr);
+  // A key before the unterminated string is still found.
+  CHECK(SerialProto::findTopLevelKey(exact, "note") != nullptr);
+  free(exact);
+}
+
+TEST(issue159_trailing_backslash_only_string_is_unterminated) {
+  // The whole line is an open string ending in '\' (scan starts right at it).
+  const char* src = "{\"a\\";
+  size_t n = strlen(src);
+  char* exact = (char*)malloc(n + 1);
+  CHECK(exact != nullptr);
+  if (!exact) return;
+  memcpy(exact, src, n + 1);
+  CHECK(SerialProto::findTopLevelKey(exact, "b") == nullptr);
+  free(exact);
+}
+
+TEST(issue159_trailing_backslash_line_absent_speed_is_missing) {
+  // Through the real line reader: the scan for "speed" and "steer" runs
+  // through the unterminated "abc\ string. Both absent -> missing, no drive.
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"note\":\"abc\\");
+  CHECK(proto.speed() == 0);
+  CHECK(proto.steer() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"missing\",\"field\":\"speed\"}"));
+  resetProto();
+  proto.injectLine("{\"cmd\":\"pan\",\"note\":\"abc\\");
+  CHECK(proto.pan() == 90);
+  CHECK(capturedContains("\"code\":\"missing\",\"field\":\"angle\""));
+}
+
+TEST(issue159_trailing_backslash_cmd_string_unterminated) {
+  // cmd itself is an unterminated string: ignored, no ack, no drive.
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\\");
+  CHECK(proto.speed() == 0);
+  CHECK(!capturedContains("\"type\":\"ack\""));
+  CHECK(!capturedContains("\"type\":\"error\""));
+}
+
+// ---------------------------------------------------------------------------
+// Integer overflow / non-numeric values: a PRESENT key whose value is not an
+// int in range is rejected like an out-of-range value (range error for that
+// field, command not executed). A truly ABSENT key keeps the old behaviour.
+// ---------------------------------------------------------------------------
+TEST(issue159_overflowing_speed_is_range_error_not_wrapped) {
+  // 4294967551 wraps to 255 on a 32-bit long (ESP8266): must NOT drive.
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":4294967551}");
+  CHECK(proto.speed() == 0);
+  CHECK(host_pwm[PWMA] == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"speed\"}"));
+  CHECK(!capturedContains("\"type\":\"ack\""));
+}
+
+TEST(issue159_huge_speed_with_valid_steer_does_not_drive_speed) {
+  // Before: speed silently became 0 and the robot turned on the spot.
+  // Now: the present-but-overflowing speed is a range error and the whole
+  // command is rejected (no ack, steer is not applied either).
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":99999999999999999999,\"steer\":10}");
+  CHECK(proto.speed() == 0);
+  CHECK(proto.steer() == 0);
+  CHECK(host_pwm[PWMA] == 0);
+  CHECK(host_pwm[PWMB] == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"speed\"}"));
+  CHECK(!capturedContains("\"type\":\"ack\""));
+  // 2^64+10 wraps to 10 on a 64-bit long (the host): a wrap-to-small value
+  // that a naive parser would drive at speed 10. It must be rejected too.
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":18446744073709551626,\"steer\":10}");
+  CHECK(proto.speed() == 0);
+  CHECK(proto.steer() == 0);
+  CHECK(host_pwm[PWMA] == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"speed\"}"));
+  CHECK(!capturedContains("\"type\":\"ack\""));
+}
+
+TEST(issue159_present_invalid_steer_rejects_whole_drive) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":50,\"steer\":-4294967551}");
+  CHECK(proto.speed() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"steer\"}"));
+  CHECK(!capturedContains("\"type\":\"ack\""));
+}
+
+TEST(issue159_non_numeric_value_is_range_error) {
+  // A present, quoted "50" is not an integer: rejected, not silently 0.
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":\"50\",\"steer\":0}");
+  CHECK(proto.speed() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"speed\"}"));
+}
+
+TEST(issue159_overflowing_negative_speed_is_range_error) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"speed\":-4294967551}");
+  CHECK(proto.speed() == 0);
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"speed\"}"));
+}
+
+TEST(issue159_overflowing_angle_is_range_error) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"pan\",\"angle\":4294967551}");
+  CHECK(proto.pan() == 90);   // unchanged
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"angle\"}"));
+}
+
+TEST(issue159_overflowing_sweep_field_is_range_error) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"sweep\",\"axis\":\"pan\",\"from\":0,\"to\":180,\"steps\":99999999999999999999}");
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"steps\"}"));
+  CHECK(!proto.sweepActive());
+}
+
+TEST(issue159_int_range_boundaries_parse) {
+  // INT_MAX and INT_MIN are parsed (-> range error for delta, the value is
+  // out of the command's range) rather than being invalid input.
+  resetProto();
+  proto.injectLine("{\"cmd\":\"pan-rel\",\"delta\":2147483647}");
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"delta\"}"));
+  resetProto();
+  proto.injectLine("{\"cmd\":\"pan-rel\",\"delta\":-2147483648}");
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"delta\"}"));
+  // One past INT_MAX is outside the int range -> invalid -> range error too.
+  resetProto();
+  proto.injectLine("{\"cmd\":\"pan-rel\",\"delta\":2147483648}");
+  CHECK(capturedHasLine("{\"type\":\"error\",\"seq\":0,\"code\":\"range\",\"field\":\"delta\"}"));
+  CHECK(proto.pan() == 90);
+}
+
+TEST(issue159_absent_speed_keeps_partial_drive_behaviour) {
+  // Documented: a truly absent axis is set to 0 (only steer given).
+  resetProto();
+  proto.injectLine("{\"cmd\":\"drive\",\"steer\":30}");
+  CHECK(proto.speed() == 0);
+  CHECK(proto.steer() == 30);
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+}
+
+// ---------------------------------------------------------------------------
+// Unescaped SSID: get_wifi echoes netState.ssid. Quotes, backslashes and
+// control characters must be escaped so the line stays valid JSON.
+// ---------------------------------------------------------------------------
+TEST(issue159_wifi_ssid_quote_and_backslash_are_escaped) {
+  resetProto();
+  netState.mode = "sta";
+  netState.ip = "192.168.1.42";
+  netState.ssid = "my\"net\\x";
+  proto.injectLine("{\"cmd\":\"get_wifi\"}");
+  CHECK(capturedHasLine(
+      "{\"type\":\"wifi\",\"ssid\":\"my\\\"net\\\\x\",\"mode\":\"sta\",\"ip\":\"192.168.1.42\"}"));
+  netState.ssid = "";
+  netState.ip = "";
+  netState.mode = "";
+}
+
+TEST(issue159_wifi_ssid_control_chars_are_escaped) {
+  resetProto();
+  netState.mode = "sta";
+  netState.ip = "192.168.1.42";
+  netState.ssid = String("a") + char(0x01) + "b\n";
+  proto.injectLine("{\"cmd\":\"get_wifi\"}");
+  CHECK(capturedHasLine(
+      "{\"type\":\"wifi\",\"ssid\":\"a\\u0001b\\u000a\",\"mode\":\"sta\",\"ip\":\"192.168.1.42\"}"));
+  netState.ssid = "";
+  netState.ip = "";
+  netState.mode = "";
+}
+
+TEST(issue159_wifi_long_ssid_is_truncated_to_valid_line) {
+  // 150 quotes escape to 300 bytes, more than the 199-byte escaped-SSID
+  // budget. The emitter must not overflow, must not split an escape, and
+  // must still close the string and the object. 99 quotes (198 bytes) fit.
+  resetProto();
+  netState.mode = "sta";
+  netState.ip = "192.168.1.42";
+  netState.ssid = "";
+  for (int i = 0; i < 150; i++) netState.ssid += "\"";
+  proto.injectLine("{\"cmd\":\"get_wifi\"}");
+  std::string want = "{\"type\":\"wifi\",\"ssid\":\"";
+  for (int i = 0; i < 99; i++) want += "\\\"";
+  want += "\",\"mode\":\"sta\",\"ip\":\"192.168.1.42\"}";
+  CHECK(capturedContains((want + "\n").c_str()));
+  netState.ssid = "";
+  netState.ip = "";
+  netState.mode = "";
 }
