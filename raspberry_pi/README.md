@@ -285,7 +285,7 @@ The Pi UI's **Config** tab edits the settings that are not live on the Control t
 
 | Group | File | What it edits | Applies |
 |---|---|---|---|
-| Brain | `/etc/tankie/brain.yaml` | model names (VLM, detection, STT, TTS), `reflex_hz`, `deliberate_hz`, `pending_drive_ttl_s` (0.1–30 s), `timeouts.chat_s`, `timeouts.vlm_chat_s`, `human_mode_task` (cancel/pause), human-drive recording (`record_human_drive` on/off, default off; `record_human_hz` 0.01–10; `record_human_max_mb` ≥ 1; `record_human_min_free_mb` ≥ 0) | after `sudo systemctl restart tankie-brain` |
+| Brain | `/etc/tankie/brain.yaml` | model names (VLM, detection, STT, TTS), `reflex_hz`, `deliberate_hz`, `pending_drive_ttl_s` (0.1–30 s), `deliberate_max_decision_age_s` (0.1–120 s), `timeouts.chat_s`, `timeouts.vlm_chat_s`, `human_mode_task` (cancel/pause), human-drive recording (`record_human_drive` on/off, default off; `record_human_hz` 0.01–10; `record_human_max_mb` ≥ 1; `record_human_min_free_mb` ≥ 0) | after `sudo systemctl restart tankie-brain` |
 | Bridge | `/etc/tankie/serial_bridge.yaml` | `auto_profile` and `human_profile` (enabled, max_speed, max_steer), `control_start` (drive/camera), `maintenance_start`, `command_timeout_ms_human` (400–2000 ms; lower values may cut out on Wi-Fi jitter) | after `sudo systemctl restart tankie-serial` |
 | UI | `/etc/tankie/ui.yaml` | `on_driver_disconnect`; username and password | at once; a login change asks you to log in again |
 
