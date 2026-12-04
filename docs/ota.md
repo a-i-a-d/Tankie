@@ -24,6 +24,13 @@ The OTA pages need a login (HTTP Basic, issue #201). The default is user
 in `raspberry_pi/conf/flash.conf` (`OTA_USER` / `OTA_PASS`) or
 `/etc/tankie/flash.env` for `flash_ota.sh`.
 
+The login guards `/update`, `/ota/start`, `/ota/upload` and `/ota/powersave`.
+`/ota/metadata` is **not** guarded by ElegantOTA: it returns hardware info and
+flash/sketch sizes without a login (nothing can be flashed through it). This
+was read from the upstream ElegantOTA source (`master`), not checked against
+4.0.0 on hardware; `tests/manual/flash_ota_test.sh` checks that an
+unauthenticated `/ota/upload` is refused with 401.
+
 In the Arduino IDE, select **Sketch → Export Compiled Binary**. The exported
 `.bin` file will end up in the `tankie/build` folder. Upload it
 through the ElegantOTA page available at `http://<ip_of_tankie>/update`.

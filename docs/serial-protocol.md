@@ -68,8 +68,9 @@ ESP on demand (so an agent with only serial access can reboot the tank without
 power-cycling). `set_wifi`, `get_wifi` and `reboot` have been part of the
 protocol since proto 1.
 
-`set_ota_auth` (issue #201) sets the login for the OTA routes (ElegantOTA
-`/update` and `/ota/*`, both HTTP Basic). `user` is 1–32 printable ASCII
+`set_ota_auth` (issue #201) sets the login for the OTA routes (HTTP Basic on
+ElegantOTA `/update`, `/ota/start`, `/ota/upload` and on `/ota/powersave`;
+ElegantOTA leaves `/ota/metadata` unguarded, see `docs/ota.md`). `user` is 1–32 printable ASCII
 characters with no `:`; `password` is 4–64 printable ASCII characters. It is
 stored in the EEPROM config sector (the same blob as the Wi-Fi config, so a
 Wi-Fi change and a `set_wifi reset:true` both keep it, so only `set_ota_auth`
