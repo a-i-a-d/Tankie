@@ -377,6 +377,10 @@ else
     log "Serial-bridge configuration already present at ${TANKIE_SER_CONF} (left untouched — pass --reset-config to replace it)"
   fi
 fi
+# The config tab (#199) saves this file as the bridge's user: give it that owner,
+# the same as setup-serial.sh does. Only this file: mediamtx.yml and flash.env stay root's.
+chown "${TANKIE_SER_RUN_USER}:${TANKIE_SER_RUN_USER}" "${TANKIE_SER_CONF}" \
+  || warn "could not give ${TANKIE_SER_CONF} to ${TANKIE_SER_RUN_USER} (the config tab cannot save it)"
 
 # --- 8d. install the AI brain (issue #191) ----------------------------------
 # The brain (python3 -m brain) as tankie-brain.service: package and venv under

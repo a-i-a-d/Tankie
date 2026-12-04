@@ -313,5 +313,69 @@ grep -q 'sd_notify("STOPPING=1")' "${BRIDGE_PY}" \
   || fail "bridge.py must send STOPPING=1 from stop()"
 ok "bridge.py sends READY=1 and STOPPING=1 through sd_notify"
 
-echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197)"
+# --- 10. config-tab permissions (#199, follow-up #219) ----------------------
+# The UI (user pi) saves brain.yaml, serial_bridge.yaml and ui.yaml. /etc/tankie
+# is root:pi 1775 (sticky) so only the owner of a file can replace it. Root-only
+# files there (mediamtx.yml, flash.env, backups) must never go to pi.
+INSTALLERS=(raspberry_pi/brain/setup-brain.sh raspberry_pi/serial_bridge/setup-serial.sh raspberry_pi/ui/setup-ui.sh)
+extract_helper() { sed -n '/^share_config_with_ui() {/,/^}/p' "$1"; }
+ref_helper="$(extract_helper "${INSTALLERS[0]}")"
+[ -n "${ref_helper}" ] || fail "setup-brain.sh must define share_config_with_ui"
+for f in "${INSTALLERS[@]}"; do
+  [ "$(extract_helper "$f")" = "${ref_helper}" ] \
+    || fail "$f: share_config_with_ui differs from setup-brain.sh (keep the three copies identical)"
+done
+ok "share_config_with_ui is defined identically in the three installers"
+
+grep -qF 'chmod 1775 "${dir}"' <<<"${ref_helper}" \
+  || fail "share_config_with_ui must make /etc/tankie sticky (chmod 1775)"
+grep -qF 'chown "${RUN_USER}:${RUN_USER}" "${file}"' <<<"${ref_helper}" \
+  || fail "share_config_with_ui must hand each editable file to RUN_USER"
+ok "share_config_with_ui sets the sticky dir 1775 and gives files to RUN_USER"
+
+grep -qE '^share_config_with_ui 0644 "\$\{BRAIN_CONF\}" \|\| exit 1$' raspberry_pi/brain/setup-brain.sh \
+  || fail "setup-brain.sh must call: share_config_with_ui 0644 \"\${BRAIN_CONF}\" || exit 1"
+grep -qE '^share_config_with_ui 0644 "\$\{SER_CONF\}" \|\| exit 1$' raspberry_pi/serial_bridge/setup-serial.sh \
+  || fail "setup-serial.sh must call: share_config_with_ui 0644 \"\${SER_CONF}\" || exit 1"
+grep -qE '^share_config_with_ui 0600 "\$\{UI_CONF\}" \|\| exit 1$' raspberry_pi/ui/setup-ui.sh \
+  || fail "setup-ui.sh must call: share_config_with_ui 0600 \"\${UI_CONF}\" || exit 1"
+ok "each installer hands its editable file to the UI user (brain/bridge 0644, ui 0600)"
+
+if grep -nE 'share_config_with_ui' "${INSTALLERS[@]}" "${setup_sh}" | grep -E 'mediamtx|flash\.env|ESP_ENV'; then
+  fail "a root-only file in /etc/tankie is handed to the UI user (see above)"
+fi
+if grep -nE 'chown|chgrp' "${setup_sh}" "${INSTALLERS[@]}" | grep -E 'ESP_ENV|mediamtx|flash\.env|\$\{CONF\}'; then
+  fail "an installer changes the owner of a root-only /etc/tankie file (see above)"
+fi
+grep -qE '^chown "\$\{TANKIE_SER_RUN_USER\}:\$\{TANKIE_SER_RUN_USER\}" "\$\{TANKIE_SER_CONF\}"' "${setup_sh}" \
+  || fail "setup.sh --reset-config path must give serial_bridge.yaml to the bridge user"
+ok "root-only files (mediamtx.yml, flash.env) are never handed to pi"
+
+grep -qF 'install -m 0600 -o "${RUN_USER}" -g "${RUN_USER}"' raspberry_pi/ui/setup-ui.sh \
+  || fail "setup-ui.sh must install ui.yaml owned by RUN_USER with mode 0600"
+grep -qE 'getent group "\$\{RUN_USER\}".*die' raspberry_pi/ui/setup-ui.sh \
+  || fail "setup-ui.sh must stop with an error when the RUN_USER group is missing"
+ok "setup-ui.sh installs ui.yaml 0600 owned by pi and stops when the pi group is missing"
+
+# Run the real helper as the current user (what the brain dry run does): it must
+# set the dir sticky 1775, hand the file over and keep its mode; a second run is a no-op.
+tmpd="$(mktemp -d "${TMPDIR:-/tmp}/tankie-perm.XXXXXX")"
+mkdir "${tmpd}/etc"
+printf 'reflex_hz: 10\n' > "${tmpd}/etc/brain.yaml"
+printf 'other: 1\n' > "${tmpd}/etc/mediamtx.yml"
+chmod 0600 "${tmpd}/etc/brain.yaml"
+(
+  RUN_USER="$(id -un)"
+  warn() { echo "warn: $*" >&2; }
+  eval "${ref_helper}"
+  share_config_with_ui 0644 "${tmpd}/etc/brain.yaml" || exit 1
+  share_config_with_ui 0644 "${tmpd}/etc/brain.yaml" || exit 1
+) || { rm -rf "${tmpd}"; fail "share_config_with_ui failed when run as $(id -un)"; }
+[ "$(stat -c '%a' "${tmpd}/etc")" = "1775" ] || { rm -rf "${tmpd}"; fail "/etc/tankie must be mode 1775 after the helper"; }
+[ "$(stat -c '%a' "${tmpd}/etc/brain.yaml")" = "644" ] || { rm -rf "${tmpd}"; fail "brain.yaml must be mode 0644"; }
+[ "$(stat -c '%U' "${tmpd}/etc/brain.yaml")" = "$(id -un)" ] || { rm -rf "${tmpd}"; fail "brain.yaml must be owned by RUN_USER"; }
+rm -rf "${tmpd}"
+ok "the helper sets 1775 on the dir and 0644 pi-owned on the file (idempotent, as $(id -un))"
+
+echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197, #199)"
 

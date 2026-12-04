@@ -83,6 +83,9 @@ def create_app(
     # The live config. The auth middleware and the UI group read it on every
     # request, so a saved password applies without a restart.
     current: Dict[str, UIConfig] = {"cfg": cfg}
+    # Open /ws/control sockets. A login change closes them, so each one has to
+    # log in again with the new credentials.
+    control_sockets: set = set()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -251,6 +254,12 @@ def create_app(
             return _error(500, "saved, but the UI could not reload its config; restart tankie-ui")
         hub.configure(on_driver_disconnect=current["cfg"].on_driver_disconnect)
         clear_auth_cache()  # write_auth clears it too; this keeps the rule in one place
+        if account:
+            for socket in list(control_sockets):
+                try:
+                    await socket.close(code=1008, reason="login changed")
+                except Exception:  # noqa: BLE001 - already closed; the handler cleans up
+                    pass
         message = ("saved; the new login applies now. Log in again with the new credentials."
                    if account else "saved; applied now.")
         return {
@@ -283,6 +292,7 @@ def create_app(
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        control_sockets.add(websocket)
         client = hub.connect()
         send_lock = asyncio.Lock()
 
@@ -308,6 +318,7 @@ def create_app(
         except Exception as exc:  # noqa: BLE001 - log the type only, never payloads
             log.warning("control websocket ended with %s", type(exc).__name__)
         finally:
+            control_sockets.discard(websocket)
             pusher.cancel()
             await hub.disconnect(client)
 

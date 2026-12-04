@@ -111,7 +111,50 @@ def test_write_group_creates_the_file_with_group_mode(tmp_path):
     path = tmp_path / "ui.yaml"
     write_group(path, "ui", {"on_driver_disconnect": "switch_to_ai"})
     assert yaml.safe_load(path.read_text(encoding="utf-8")) == {"on_driver_disconnect": "switch_to_ai"}
-    assert oct(path.stat().st_mode & 0o777) == "0o640"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"  # the file holds the hash
+
+
+def test_model_name_rejects_a_trailing_newline():
+    # $ matches before a final newline; fullmatch must not let "abc\n" through.
+    assert validate_values("brain", {"vlm_model": "abc"}) == {"vlm_model": "abc"}
+    for bad in ("abc\n", "abc\r\n", "\nabc", "abc\n\n"):
+        with pytest.raises(SettingsError):
+            validate_values("brain", {"vlm_model": bad})
+
+
+def test_command_timeout_floor_is_400_ms():
+    # The browser resends every 100 ms; below 400 ms the tank cuts out on Wi-Fi jitter.
+    assert validate_values("bridge", {"command_timeout_ms_human": 400}) == {"command_timeout_ms_human": 400}
+    for bad in (200, 399, 2001):
+        with pytest.raises(SettingsError):
+            validate_values("bridge", {"command_timeout_ms_human": bad})
+
+
+def test_concurrent_saves_keep_every_key(tmp_path):
+    import threading
+
+    path = tmp_path / "brain.yaml"
+    path.write_text("vlm_model: m1\n", encoding="utf-8")
+    keys = {"reflex_hz": 3, "deliberate_hz": 2, "timeouts.chat_s": 4.0}
+    errors = []
+
+    def save(name, value):
+        try:
+            for _ in range(10):
+                write_group(path, "brain", {name: value})
+        except Exception as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=save, args=(k, v)) for k, v in keys.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["reflex_hz"] == 3 and data["deliberate_hz"] == 2
+    assert data["timeouts"]["chat_s"] == 4.0
+    assert data["vlm_model"] == "m1"
 
 
 def test_field_check_is_pure():

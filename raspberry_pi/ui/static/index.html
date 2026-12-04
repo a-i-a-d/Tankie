@@ -164,8 +164,9 @@
             </select>
             <span class="err" data-error-for="control_start.camera"></span></label>
           <label class="check"><input type="checkbox" name="maintenance_start" data-kind="bool"> Maintenance mode on at start</label>
-          <label class="field">Human command timeout (ms, 200–2000)
+          <label class="field">Human command timeout (ms, 400–2000)
             <input type="number" name="command_timeout_ms_human" data-kind="int" inputmode="numeric" step="1">
+            <span class="hint">Lower values may cut out on Wi-Fi jitter.</span>
             <span class="err" data-error-for="command_timeout_ms_human"></span></label>
           <div class="actions"><button type="submit">Save bridge</button><span class="result" role="status"></span></div>
         </form>

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -40,6 +41,7 @@ __all__ = [
     "DEFAULT_USERNAME",
     "DEFAULT_PASSWORD",
     "ON_DRIVER_DISCONNECT_CHOICES",
+    "FILE_WRITE_LOCK",
     "resolve_config_path",
     "validate_username",
     "load_config",
@@ -65,6 +67,10 @@ DEFAULT_ON_DRIVER_DISCONNECT = "stay_human"
 # `brain_cli task` does.
 DEFAULT_TASK_FILE = "/var/lib/tankie/task.json"
 _MAX_USERNAME_LEN = 64
+# Serialises read-modify-write of the UI-owned files (ui.yaml, brain.yaml,
+# serial_bridge.yaml) inside this process: two saves at once must not lose keys
+# or the password hash. Taken by write_auth and settings.write_group.
+FILE_WRITE_LOCK = threading.Lock()
 
 
 class ConfigError(ValueError):
@@ -190,7 +196,7 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
     a password shorter than 8 characters raises ``ValueError`` and leaves the
     file alone. Only the ``auth`` section changes; other keys are kept. The
     file is replaced atomically and keeps its owner, group and mode when it
-    already exists (new files get 0640). The plain password is never written.
+    already exists (new files get 0600). The plain password is never written.
     A server that is already running keeps the credentials it loaded at
     start, unless the change went through the config tab (which swaps the live
     config). Restart the UI after running this command. The in-process
@@ -204,16 +210,16 @@ def write_auth(path: str, *, password: str, username: Optional[str] = None) -> N
         validate_username(username)
 
     target = Path(path)
-    data: dict[str, Any] = _read_mapping(target) if target.exists() else {}
-    auth = data.get("auth")
-    if not isinstance(auth, dict):
-        auth = {}
-    auth["password_hash"] = hash_password(password)
-    if username is not None:
-        auth["username"] = username
-    data["auth"] = auth
-
-    atomic_write_yaml(target, data, new_mode=0o640)
+    with FILE_WRITE_LOCK:
+        data: dict[str, Any] = _read_mapping(target) if target.exists() else {}
+        auth = data.get("auth")
+        if not isinstance(auth, dict):
+            auth = {}
+        auth["password_hash"] = hash_password(password)
+        if username is not None:
+            auth["username"] = username
+        data["auth"] = auth
+        atomic_write_yaml(target, data, new_mode=0o600)
     clear_auth_cache()
 
 

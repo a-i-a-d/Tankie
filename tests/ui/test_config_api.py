@@ -124,12 +124,12 @@ def test_brain_save_writes_only_the_edited_keys_and_asks_for_a_restart(paths):
     assert saved["localai_base_url"] == "http://192.168.1.5:8080/v1"  # not in the form, kept
 
 
-def test_brain_save_creates_a_missing_file_with_mode_0664(paths):
+def test_brain_save_creates_a_missing_file_with_mode_0644(paths):
     with _client(paths) as c:
         r = c.post("/api/config/brain", headers={**DEFAULT_AUTH, **JSON}, json={"deliberate_hz": 3})
     assert r.status_code == 200
     assert _yaml(paths.brain) == {"deliberate_hz": 3}
-    assert oct(os.stat(paths.brain).st_mode & 0o777) == "0o664"
+    assert oct(os.stat(paths.brain).st_mode & 0o777) == "0o644"
 
 
 def test_bridge_save_keeps_the_mode_and_unrelated_keys(paths):
@@ -326,3 +326,34 @@ def test_mismatched_login_fields_are_rejected_by_the_server_too(paths):
             "username": "bad:name"})
     assert r.status_code == 422
     assert "username" in r.json()["errors"]
+
+
+def test_login_change_closes_open_control_sockets(paths):
+    from starlette.websockets import WebSocketDisconnect
+
+    write_auth(paths.ui, password="old-password-1")
+    with _client(paths) as c:
+        with c.websocket_connect("/ws/control", headers=_auth("Tankie", "old-password-1")) as ws:
+            ws.receive_json()  # the first state push: the socket is up
+            r = c.post("/api/config/ui", headers=_auth("Tankie", "old-password-1"), json={
+                "current_password": "old-password-1", "new_password": "new-password-2"})
+            assert r.status_code == 200, r.text
+            with pytest.raises(WebSocketDisconnect) as closed:
+                for _ in range(50):  # drain anything queued before the close
+                    ws.receive_json()
+            assert closed.value.code == 1008
+        # A socket opened after the change needs the new login.
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect("/ws/control", headers=_auth("Tankie", "old-password-1")):
+                pass
+        with c.websocket_connect("/ws/control", headers=_auth("Tankie", "new-password-2")) as ws2:
+            assert ws2.receive_json()["type"] in ("state", "error")
+
+
+def test_saves_that_do_not_change_the_login_keep_control_sockets(paths):
+    with _client(paths) as c:
+        with c.websocket_connect("/ws/control", headers=DEFAULT_AUTH) as ws:
+            ws.receive_json()
+            r = c.post("/api/config/ui", headers=DEFAULT_AUTH, json={"on_driver_disconnect": "switch_to_ai"})
+            assert r.status_code == 200
+            assert ws.receive_json()["type"] in ("state", "error")

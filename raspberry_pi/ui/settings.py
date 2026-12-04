@@ -23,11 +23,13 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from .config import (
+    FILE_WRITE_LOCK,
     ON_DRIVER_DISCONNECT_CHOICES,
     ConfigError,
     atomic_write_yaml,
@@ -57,7 +59,8 @@ BRIDGE_SERVICE = "tankie-serial"
 # Bridge modes (bridge.py CONTROL_MODES). Brain modes come from brain/config.py.
 _MODES = ("ai", "human")
 _HUMAN_MODE_TASK = ("cancel", "pause")  # brain/config.py HUMAN_MODE_TASK_CHOICES
-_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]*$")
+# Used with fullmatch(): no ^ or $, because $ also matches before a trailing newline.
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
 _MAX_NAME_LEN = 128
 
 
@@ -93,7 +96,7 @@ class Field:
             return None, "must be one of: " + ", ".join(self.choices)
         if self.kind == "str":
             if (isinstance(value, str) and 1 <= len(value) <= _MAX_NAME_LEN
-                    and (self.pattern is None or self.pattern.match(value))):
+                    and (self.pattern is None or self.pattern.fullmatch(value))):
                 return value, None
             return None, (f"must be 1-{_MAX_NAME_LEN} characters: letters, digits "
                           "and . _ : / + -")
@@ -141,7 +144,9 @@ BRIDGE_FIELDS: Mapping[str, Field] = {
     "control_start.drive": Field("enum", "human", choices=_MODES),
     "control_start.camera": Field("enum", "human", choices=_MODES),
     "maintenance_start": Field("bool", False),
-    "command_timeout_ms_human": Field("int", 500, 200, 2000),
+    # Floor 400 ms: the browser resends every 100 ms and the hub keep-alive
+    # fires at 200-300 ms, so a shorter timeout cuts out on Wi-Fi jitter.
+    "command_timeout_ms_human": Field("int", 500, 400, 2000),
 }
 
 # The UI group has no file section of its own: on_driver_disconnect is written
@@ -155,8 +160,9 @@ _FIELDS_BY_GROUP = {"brain": BRAIN_FIELDS, "bridge": BRIDGE_FIELDS, "ui": UI_FIE
 # Groups whose service reads the file only at start. The UI group is live.
 _RESTART_SERVICE = {"brain": BRAIN_SERVICE, "bridge": BRIDGE_SERVICE}
 # Mode for a file the UI creates (the installers create these files, so this
-# is a fallback). The UI file holds a password hash and stays 0640.
-_NEW_MODE = {"brain": 0o664, "bridge": 0o664, "ui": 0o640}
+# is a fallback). Each file is owned by the UI user. Brain and bridge files
+# only need owner write; the UI file holds a password hash, so 0600.
+_NEW_MODE = {"brain": 0o644, "bridge": 0o644, "ui": 0o600}
 
 
 @dataclass(frozen=True)
@@ -248,8 +254,10 @@ def write_group(path: Path, group: str, values: Mapping[str, Any]) -> None:
     if the existing file is not usable YAML. ``OSError`` propagates.
     """
     clean = validate_values(group, values)
-    data = read_mapping(path)
-    for name, value in clean.items():
-        _set_path(data, name, value)
-    atomic_write_yaml(path, data, new_mode=_NEW_MODE[group])
+    # Read-modify-write under one lock: two saves at once must not lose keys.
+    with FILE_WRITE_LOCK:
+        data = read_mapping(path)
+        for name, value in clean.items():
+            _set_path(data, name, value)
+        atomic_write_yaml(path, data, new_mode=_NEW_MODE[group])
     log.info("settings: %s saved (%s)", group, ", ".join(sorted(clean)))

@@ -264,7 +264,7 @@ The Pi UI's **Config** tab edits the settings that are not live on the Control t
 | Group | File | What it edits | Applies |
 |---|---|---|---|
 | Brain | `/etc/tankie/brain.yaml` | model names (VLM, detection, STT, TTS), `reflex_hz`, `deliberate_hz`, `timeouts.chat_s`, `timeouts.vlm_chat_s`, `human_mode_task` (cancel/pause) | after `sudo systemctl restart tankie-brain` |
-| Bridge | `/etc/tankie/serial_bridge.yaml` | `auto_profile` and `human_profile` (enabled, max_speed, max_steer), `control_start` (drive/camera), `maintenance_start`, `command_timeout_ms_human` | after `sudo systemctl restart tankie-serial` |
+| Bridge | `/etc/tankie/serial_bridge.yaml` | `auto_profile` and `human_profile` (enabled, max_speed, max_steer), `control_start` (drive/camera), `maintenance_start`, `command_timeout_ms_human` (400–2000 ms; lower values may cut out on Wi-Fi jitter) | after `sudo systemctl restart tankie-serial` |
 | UI | `/etc/tankie/ui.yaml` | `on_driver_disconnect`; username and password | at once; a login change asks you to log in again |
 
 - Each group has its own **Save**. Invalid values are refused with a message next to the field, and nothing is written.
@@ -274,7 +274,7 @@ The Pi UI's **Config** tab edits the settings that are not live on the Control t
 - No rollback and no audit trail (decision D20). Recording human driving (#196) and the ESP Wi-Fi and OTA password (part 2 of #199) come later.
 - Validation: `raspberry_pi/ui/settings.py` holds the schema (stdlib and PyYAML only, so the UI venv does not need the brain's dependencies). `tests/brain/test_ui_config_drift.py` runs in the brain venv and fails if a default, a choice, or a shipped template drifts from `brain/config.py`, `serial_bridge/bridge.py` `DEFAULTS` or `CONTROL_MODES`.
 
-**File permissions.** The installers give the three files to group `pi` with group write (`setup-brain.sh`, `setup-serial.sh`, `setup-ui.sh`): `/etc/tankie` is `root:pi 0775`, `brain.yaml` and `serial_bridge.yaml` are `root:pi 0664`, and `ui.yaml` is `root:pi 0660` (it holds the password hash). Owners stay `root`. The directory needs group write because each save writes a temp file next to the target. Any user in group `pi` can therefore replace these files, the same as the `pi` user already can. Re-running the installers fixes the modes of existing files.
+**File permissions.** The installers hand the three editable files to the UI user, `pi` (owner `pi:pi`): `brain.yaml` and `serial_bridge.yaml` are `0644`, and `ui.yaml` is `0600` because it holds the password hash. `/etc/tankie` is `root:pi 1775` (sticky). Because it is sticky, `pi` can replace only the files it owns there. `mediamtx.yml`, `flash.env` and the `--reset-config` backups stay root-owned and are not writable by `pi`. The sticky bit matters: `mediamtx` runs as root and reads `mediamtx.yml`, and `flash.env` is sourced by root scripts. Re-running the installers fixes the owners and modes of existing files. `setup.sh --reset-config` gives the serial config to `pi` too. **Known trade-off:** a compromised UI process (user `pi`) can change these three files, but not the root files. Removing that write access needs a root helper; it is planned in #219.
 
 ## Serial bridge service (issue #194)
 
