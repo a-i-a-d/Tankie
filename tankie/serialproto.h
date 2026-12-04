@@ -22,11 +22,16 @@
 //   {"cmd":"get_wifi"}                  (issue #56: echo ssid/mode/ip)
 //   {"cmd":"reboot"}                    (issue #56: reboot the ESP on demand,
 //        e.g. so a Pi-only agent can restart the tank without power-cycling)
+//   any command may carry an optional integer "id" (issue #137), e.g.
+//   {"cmd":"pan","angle":90,"id":7}; the ESP echoes it in that command's reply
 //
 // ESP → Pi (responses), one object per line:
 //   {"type":"hello","proto":1,"fw":"v0.1-serial"}
 //   {"type":"ack","seq":1}
 //   {"type":"error","seq":2,"code":"range","field":"speed"}
+//   {"type":"ack","seq":3,"id":7}     (issue #137: a command that carried an
+//   {"type":"error",...,"id":8}        integer "id" gets it echoed back in its
+//                                      ack/error; lines without one do not)
 //   {"type":"watchdog"}
 //   {"type":"sweep","axis":"pan","done":true}    (issue #31, on completion)
 //   {"type":"state","seq":1,"battery":7.42,"speed":50,"steer":0,"pan":90,"tilt":90,
@@ -114,6 +119,11 @@ private:
 
   // Protocol state
   unsigned long seq_;
+  // Issue #137: the optional "id" of the line being handled. hasCmdId_ is
+  // true only inside handleLine() for a line that carried a valid integer id;
+  // emitAck()/emitError() echo it when set.
+  bool          hasCmdId_;
+  int           cmdId_;
   bool          watchdogFired_;
   bool          rebootPending_;   // issue #56: set_wifi save/reset awaiting reboot
   void        (*preRebootHook_)() = nullptr;   // issue #153
@@ -159,7 +169,8 @@ private:
   void emitWifi(const char* ssid, const char* mode, const char* ip);   // issue #56
 
   // Command handling (Pi → ESP)
-  void handleLine(const char* line, size_t len);
+  void handleLine(const char* line, size_t len);   // sets/clears hasCmdId_
+  void dispatchLine(const char* line, size_t len); // the command switch
   void handleDrive(int speed, int steer);
   void handlePan(int angle);
   void handleTilt(int angle);

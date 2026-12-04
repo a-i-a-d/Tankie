@@ -47,6 +47,11 @@ sandbox = tempfile.mkdtemp(prefix="tankie_bridge_harness_")
 sent = []
 
 
+def wire(obj):
+    """The command as the ESP sees it, without the request id (issue #137)."""
+    return {k: v for k, v in obj.items() if k != "id"}
+
+
 def make_bridge(auto_profile):
     cfg = dict(mod.DEFAULTS)
     cfg["state_file"] = os.path.join(sandbox, "state.json")
@@ -55,8 +60,9 @@ def make_bridge(auto_profile):
     b = mod.Bridge(cfg)
     def _capture(obj):
         sent.append(obj)
-        # Simulate the ESP: every command it accepts is acked (issue #106).
-        b._on_ack({"seq": 1})
+        # Simulate the ESP: every command it accepts is acked, echoing the
+        # request id (issue #106, #137).
+        b._on_ack({"seq": 1, "id": obj.get("id")})
         return True
     b._send_line = _capture
     return b
@@ -93,14 +99,14 @@ res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200})
 check(res.get("ok") is True, "drive ok: " + repr(res))
 check(res.get("clamped") == {"speed": 40, "steer": 100},
       "clamped reported: " + repr(res))
-check(sent and sent[-1] == {"cmd": "drive", "speed": 40, "steer": 100},
+check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 40, "steer": 100},
       "clamped line sent: " + repr(sent))
 # within-limit -> no clamped key
 sent.clear()
 res = b._dispatch({"cmd": "drive", "speed": 10, "steer": 0})
 check(res.get("ok") is True and "clamped" not in res,
       "within-limit no clamped key: " + repr(res))
-check(sent and sent[-1] == {"cmd": "drive", "speed": 10, "steer": 0},
+check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 10, "steer": 0},
       "within-limit line sent: " + repr(sent))
 
 # --- T4: new pan/tilt command dispatches -------------------------------------
@@ -110,24 +116,24 @@ b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
 sent.clear()
 res = b._dispatch({"cmd": "pan-rel", "delta": 20})
 check(res.get("ok") is True, "pan-rel ok: " + repr(res))
-check(sent and sent[-1] == {"cmd": "pan-rel", "delta": 20},
+check(sent and wire(sent[-1]) == {"cmd": "pan-rel", "delta": 20},
       "pan-rel line: " + repr(sent))
 
 sent.clear()
 res = b._dispatch({"cmd": "tilt-rel", "delta": -10})
 check(res.get("ok") is True, "tilt-rel ok: " + repr(res))
-check(sent and sent[-1] == {"cmd": "tilt-rel", "delta": -10},
+check(sent and wire(sent[-1]) == {"cmd": "tilt-rel", "delta": -10},
       "tilt-rel line: " + repr(sent))
 
 sent.clear()
 res = b._dispatch({"cmd": "center"})
 check(res.get("ok") is True, "center ok: " + repr(res))
-check(sent and sent[-1] == {"cmd": "center"}, "center line: " + repr(sent))
+check(sent and wire(sent[-1]) == {"cmd": "center"}, "center line: " + repr(sent))
 
 sent.clear()
 res = b._dispatch({"cmd": "sweep", "axis": "pan", "from": 0, "to": 180, "steps": 20})
 check(res.get("ok") is True, "sweep ok: " + repr(res))
-check(sent and sent[-1] == {"cmd": "sweep", "axis": "pan", "from": 0,
+check(sent and wire(sent[-1]) == {"cmd": "sweep", "axis": "pan", "from": 0,
                             "to": 180, "steps": 20},
       "sweep line: " + repr(sent))
 

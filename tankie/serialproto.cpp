@@ -44,6 +44,8 @@ SerialProto::SerialProto(TankDrive* tank, Servo* panServo, Servo* tiltServo,
   lineLen_ = 0;
   lineOverflow_ = false;
   seq_ = 0;
+  hasCmdId_ = false;
+  cmdId_ = 0;
   watchdogFired_ = false;
   rebootPending_ = false;
   lastDriveCmdMs_ = 0;
@@ -168,6 +170,16 @@ void SerialProto::injectLine(const char* line) {
 // ---------------------------------------------------------------------------
 
 void SerialProto::handleLine(const char* line, size_t len) {
+  // Issue #137: an optional integer "id" is echoed in the ack/error that
+  // answers this line, so the Pi can match a reply to its request. Lines
+  // without an id (the Pi's keep-alive drive, older Pi builds) get replies
+  // without one. The flag is cleared on every exit path via dispatchLine().
+  hasCmdId_ = (jsonIntField(line, "id", &cmdId_) == JSON_INT_OK);
+  dispatchLine(line, len);
+  hasCmdId_ = false;
+}
+
+void SerialProto::dispatchLine(const char* line, size_t len) {
   (void)len;
   // Only accept lines that look like a JSON object.
   if (line[0] != '{') return;
@@ -611,22 +623,30 @@ void SerialProto::emitHello() {
   emit(buf);
 }
 
+// Issue #137: the optional request id is appended as `,"id":N` only while
+// handling a line that carried one (hasCmdId_).
 void SerialProto::emitAck() {
-  char buf[48];
-  snprintf(buf, sizeof(buf), "{\"type\":\"ack\",\"seq\":%lu}", seq_);
+  char buf[96];
+  if (hasCmdId_) {
+    snprintf(buf, sizeof(buf), "{\"type\":\"ack\",\"seq\":%lu,\"id\":%d}", seq_, cmdId_);
+  } else {
+    snprintf(buf, sizeof(buf), "{\"type\":\"ack\",\"seq\":%lu}", seq_);
+  }
   emit(buf);
 }
 
 void SerialProto::emitError(const char* code, const char* field) {
-  char buf[96];
+  char idPart[24] = "";   // ",\"id\":-2147483648" is 17 bytes + NUL
+  if (hasCmdId_) snprintf(idPart, sizeof(idPart), ",\"id\":%d", cmdId_);
+  char buf[128];
   if (field) {
     snprintf(buf, sizeof(buf),
-                  "{\"type\":\"error\",\"seq\":%lu,\"code\":\"%s\",\"field\":\"%s\"}",
-                  seq_, code, field);
+                  "{\"type\":\"error\",\"seq\":%lu,\"code\":\"%s\",\"field\":\"%s\"%s}",
+                  seq_, code, field, idPart);
   } else {
     snprintf(buf, sizeof(buf),
-                  "{\"type\":\"error\",\"seq\":%lu,\"code\":\"%s\"}",
-                  seq_, code);
+                  "{\"type\":\"error\",\"seq\":%lu,\"code\":\"%s\"%s}",
+                  seq_, code, idPart);
   }
   emit(buf);
 }

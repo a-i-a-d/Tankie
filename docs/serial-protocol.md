@@ -39,6 +39,16 @@ available as a fallback.
 {"type":"wifi","ssid":"tankie-lan","mode":"sta","ip":"192.168.178.126"}
 ```
 
+**Request ids (issue #137).** Any command may carry an optional integer `id`,
+e.g. `{"cmd":"pan","angle":90,"id":7}`. When it does, the `ack` or `error`
+that answers that line echoes the same `id` (`{"type":"ack","seq":3,"id":7}`,
+`{"type":"error","seq":3,"code":"range","field":"pan","id":7}`). Lines without
+an `id` (the Pi's 250 ms keep-alive drive, older Pi builds) get replies without
+one, exactly as before. The `id` is optional and does not change the shape of
+any other message. A non-integer `id` is ignored (not echoed). The Pi bridge
+uses this to match each reply to its own request: an `ack` or `error` without
+the request's `id` never confirms that request.
+
 ## Command notes
 
 `set_stream` lets the Pi — the only component that knows its own (dynamic) IP —
