@@ -59,7 +59,8 @@ class BridgeClient:
         malformed JSON). Never raises.
         """
         try:
-            line = json.dumps(cmd, separators=(",", ":")) + "\n"
+            # Issue #192: every command carries its source (brain = AI).
+            line = json.dumps({**cmd, "src": "brain"}, separators=(",", ":")) + "\n"
         except (TypeError, ValueError) as exc:
             return _err(f"unserialisable command: {type(exc).__name__}: {exc}")
 

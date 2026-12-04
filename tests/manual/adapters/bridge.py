@@ -42,7 +42,10 @@ class BridgeAdapter(Adapter):
             s.settimeout(self.timeout_s)
             try:
                 s.connect(self.socket_path)
-                s.sendall((json.dumps(cmd) + "\n").encode())
+                # Issue #192: the spec chooses the source (e.g. `src: ai` to
+                # test the AI clamp); manual-test commands default to the CLI
+                # (human) source when the action has none.
+                s.sendall((json.dumps({"src": "cli", **cmd}) + "\n").encode())
                 data = b""
                 while b"\n" not in data:
                     chunk = s.recv(4096)

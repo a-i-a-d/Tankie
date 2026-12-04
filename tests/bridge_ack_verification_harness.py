@@ -261,7 +261,7 @@ print("T11: clamped drive, acked -> ok:true AND clamped reported")
 b = make_bridge(auto_profile={"enabled": True, "max_speed": 40, "max_steer": 255})
 with b._serial_lock:
     b._serial = FakeESP(b)
-res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 0})
+res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 0, "src": "ai"})  # issue #192: auto_profile is for AI sources
 check(res.get("ok") is True, "ok is True: %r" % res)
 check(res.get("clamped") == {"speed": 40, "steer": 0}, "clamped kept: %r" % res)
 check(b.state.read().get("last_command") ==

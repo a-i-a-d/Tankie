@@ -141,13 +141,36 @@ joystick — and matches the intuitive / VLM-output convention.
   `steps` 1–50) and emits `{"type":"sweep","axis":...,"done":true}` on
   completion; `stop` (or an explicit pan/tilt) cancels it.
 
-The **autonomous drive profile** is enforced in the bridge
-(`raspberry_pi/conf/serial_bridge.yaml` → `auto_profile`): every `drive` that
-arrives on the bridge socket (brain, `ai_control.py`, `tankie-serial.py` in
-socket mode, manual-test bridge layer) is clamped to `max_speed`/`max_steer`
-before it reaches the ESP, and the 250 ms keep-alive re-sends the clamped
-values. The web UI (direct ESP WebSocket) and `tankie-serial.py --raw` bypass
-the bridge and are not clamped.
+The **speed profile** is enforced in the bridge
+(`raspberry_pi/conf/serial_bridge.yaml`) and depends on the command's source
+(see *Bridge socket: `src` tag* below): every `drive` from an AI source is
+clamped by `auto_profile`, every `drive` from a human source by
+`human_profile` (`max_speed`/`max_steer`) before it reaches the ESP. The
+250 ms keep-alive re-sends the clamped values. `human_profile` is off by
+default (full ±255). The web UI (direct ESP WebSocket) and
+`tankie-serial.py --raw` bypass the bridge and are not clamped.
+
+## Bridge socket: `src` tag (issue #192)
+
+Clients talk to the bridge over its Unix socket (`/run/tankie/bridge.sock`),
+one JSON object per line. Every command may carry a `"src"` field that names
+its source. It is self-declared (trust-based, not a security boundary):
+
+| `src`  | Class   | Speed profile       | Sent by                                    |
+|--------|---------|---------------------|--------------------------------------------|
+| `brain`| AI      | `auto_profile`      | `raspberry_pi/brain/bridge_client.py`      |
+| `ai`   | AI      | `auto_profile`      | `ai-control/LocalAI/ai_control.py`         |
+| `ui`   | human   | `human_profile`     | Pi UI backend (planned, #197)              |
+| `cli`  | human   | `human_profile`     | `tankie-serial.py` (socket mode), manual-test bridge adapter, `flash_ota.sh` |
+
+A missing, unknown or non-string `src` is treated as `cli` (human). `src` is
+used only by the bridge to pick the speed profile and for a debug log line. It
+is **never forwarded to the ESP**: the NDJSON lines written to the serial port
+are the same as before.
+
+`auto_profile` and `human_profile` both have `enabled`, `max_speed` and
+`max_steer`. Before this change `auto_profile` clamped every socket `drive`;
+now manual/CLI/UI drives are not clamped by `auto_profile`.
 
 ## Pi-side bridge (`raspberry_pi/serial_bridge/`)
 

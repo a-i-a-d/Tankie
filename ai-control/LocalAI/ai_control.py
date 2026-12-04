@@ -225,7 +225,8 @@ def bridge_command(cmd):
     s.settimeout(BRIDGE_TIMEOUT_S)
     try:
         s.connect(BRIDGE_SOCKET)
-        s.sendall((json.dumps(cmd) + "\n").encode())
+        # Issue #192: tag the command as an AI source.
+        s.sendall((json.dumps(dict(cmd, src="ai")) + "\n").encode())
         data = b""
         while b"\n" not in data:
             chunk = s.recv(4096)

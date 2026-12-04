@@ -413,7 +413,8 @@ def test_bridge_client_send_happy(sock_path):
     try:
         r = BridgeClient(sock_path, timeout_s=1.0).send({"cmd": "drive", "speed": 10, "steer": 0})
         assert r == {"ok": True}
-        assert server.requests[-1] == {"cmd": "drive", "speed": 10, "steer": 0}
+        # Issue #192: the brain is an AI source, so every command carries src=brain.
+        assert server.requests[-1] == {"cmd": "drive", "speed": 10, "steer": 0, "src": "brain"}
     finally:
         server.close()
 

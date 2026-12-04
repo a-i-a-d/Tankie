@@ -31,12 +31,15 @@ what). The AI drives the tank **through the Pi serial bridge** (see
 - **Continuous control (ai_control.py):** a background control loop re-issues
   the active drive command (the combined `drive` object) every second so the
   firmware watchdog stays armed while the AI is thinking between frames.
-- **Autonomous drive profile:** the bridge clamps every `drive` that arrives on
-  its socket (AI clients, `tankie-serial.py`, manual-test layer) to
+- **Autonomous drive profile:** `ai_control.py` sends `"src":"ai"` with every
+  bridge command. The bridge clamps every `drive` from an AI source to
   `max_speed = 40` (`auto_profile` in `raspberry_pi/conf/serial_bridge.yaml`),
-  so a misbehaving model cannot drive the tank at full speed. `ai_control.py`
-  also pre-clamps with its own `AUTO_PROFILE` mirror. The web UI talks to the
-  ESP WebSocket directly and is not clamped.
+  so a misbehaving model cannot drive the tank at full speed. Human sources
+  (`ui`, `cli`: `tankie-serial.py`, manual-test layer) use `human_profile`
+  instead, which is off by default, so their drives are no longer clamped by
+  `auto_profile`. `ai_control.py` also pre-clamps with its own `AUTO_PROFILE`
+  mirror. The web UI talks to the ESP WebSocket directly and is not clamped.
+  See [serial-protocol.md](serial-protocol.md#bridge-socket-src-tag-issue-192).
 - **Pan/tilt:** the firmware clamps `pan`/`tilt` values to the 0–180 servo
   range; the AI tools already use relative moves (`up`/`down`/`left`/`right`/
   `center`) around the 90-degree center position.

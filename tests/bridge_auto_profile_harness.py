@@ -15,6 +15,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import types
 
 failures = []
@@ -95,7 +97,7 @@ check(b._clamp_drive(255, 255) == (255, 255, None), "missing enabled: passes")
 print("T3: _dispatch drive clamps + reports clamped in reply")
 b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
 sent.clear()
-res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200})
+res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "ai"})
 check(res.get("ok") is True, "drive ok: " + repr(res))
 check(res.get("clamped") == {"speed": 40, "steer": 100},
       "clamped reported: " + repr(res))
@@ -103,7 +105,7 @@ check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 40, "steer": 100},
       "clamped line sent: " + repr(sent))
 # within-limit -> no clamped key
 sent.clear()
-res = b._dispatch({"cmd": "drive", "speed": 10, "steer": 0})
+res = b._dispatch({"cmd": "drive", "speed": 10, "steer": 0, "src": "ai"})
 check(res.get("ok") is True and "clamped" not in res,
       "within-limit no clamped key: " + repr(res))
 check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 10, "steer": 0},
@@ -151,8 +153,128 @@ check("error" in res, "steps=51 rejected: " + repr(res))
 res = b._dispatch({"cmd": "sweep", "axis": "pan", "to": 180, "steps": 5})
 check("error" in res, "missing from rejected: " + repr(res))
 
+# --- T6: src -> source class (issue #192) ------------------------------------
+# getattr keeps the script running (as FAILs) on a bridge.py without command_src.
+print("T6: command_src maps src to a source class")
+csrc = getattr(mod, "command_src", lambda c: None)
+check(csrc({"cmd": "drive"}) == ("cli", "human"), "missing src -> cli/human")
+check(csrc({"src": "brain"}) == ("brain", "ai"), "brain -> ai")
+check(csrc({"src": "ai"}) == ("ai", "ai"), "ai -> ai")
+check(csrc({"src": "ui"}) == ("ui", "human"), "ui -> human")
+check(csrc({"src": "cli"}) == ("cli", "human"), "cli -> human")
+check(csrc({"src": "bogus"}) == ("cli", "human"), "unknown src -> cli/human")
+check(csrc({"src": 5}) == ("cli", "human"), "int src -> cli/human")
+check(csrc({"src": ["ai"]}) == ("cli", "human"), "list src -> cli/human")
+check(csrc({"src": None}) == ("cli", "human"), "null src -> cli/human")
+
+# --- T7: auto_profile clamps AI sources only ---------------------------------
+print("T7: auto_profile clamps AI sources (brain, ai) only")
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+for src in ("brain", "ai"):
+    sent.clear()
+    res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": src})
+    check(res.get("clamped") == {"speed": 40, "steer": 100},
+          "src=%s clamped by auto_profile: %r" % (src, res))
+    check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 40, "steer": 100},
+          "src=%s clamped line on the wire: %r" % (src, sent))
+
+# --- T8: auto_profile does NOT clamp human sources ---------------------------
+print("T8: auto_profile does not clamp ui / cli / missing / unknown src")
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+for extra in ({"src": "ui"}, {"src": "cli"}, {}, {"src": "bogus"}, {"src": 7}):
+    sent.clear()
+    res = b._dispatch(dict({"cmd": "drive", "speed": 100, "steer": 200}, **extra))
+    check("clamped" not in res and res.get("ok") is True,
+          "%r not clamped: %r" % (extra, res))
+    check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 100, "steer": 200},
+          "%r full-range line on the wire: %r" % (extra, sent))
+
+# --- T9: human_profile clamps human sources when enabled ---------------------
+print("T9: human_profile clamps ui / cli / missing src when enabled")
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+b.cfg["human_profile"] = {"enabled": True, "max_speed": 20, "max_steer": 30}
+for extra in ({"src": "ui"}, {"src": "cli"}, {}):
+    sent.clear()
+    res = b._dispatch(dict({"cmd": "drive", "speed": 100, "steer": -200}, **extra))
+    check(res.get("clamped") == {"speed": 20, "steer": -30},
+          "%r clamped by human_profile: %r" % (extra, res))
+    check(sent and wire(sent[-1]) == {"cmd": "drive", "speed": 20, "steer": -30},
+          "%r clamped line on the wire: %r" % (extra, sent))
+# AI sources keep their own profile (auto_profile 40/100), not human_profile.
+sent.clear()
+res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "ai"})
+check(res.get("clamped") == {"speed": 40, "steer": 100},
+      "ai still uses auto_profile with human_profile on: %r" % res)
+
+# human_profile disabled (the default): human drive passes at full range.
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+b.cfg["human_profile"] = {"enabled": False, "max_speed": 20, "max_steer": 30}
+res = b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "ui"})
+check("clamped" not in res, "human_profile disabled: no clamp: " + repr(res))
+check(mod.DEFAULTS.get("human_profile") ==
+      {"enabled": False, "max_speed": 255, "max_steer": 255},
+      "DEFAULTS human_profile is off at full range")
+
+# --- T10: keep-alive re-sends the source-specific clamped values -------------
+print("T10: keep-alive re-sends the clamped values of the sending source")
+
+
+def keepalive_drives(bridge, n):
+    """Run the real writer loop until it has sent n keep-alive drive lines."""
+    bridge.cfg["keepalive_ms"] = 5
+    sent.clear()
+    t = threading.Thread(target=bridge._writer_loop, daemon=True)
+    t.start()
+    deadline = time.time() + 5.0
+    while len(sent) < n and time.time() < deadline:
+        time.sleep(0.005)
+    bridge._stop.set()
+    t.join(2.0)
+    return [wire(m) for m in sent if m.get("cmd") == "drive"]
+
+
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+b.cfg["human_profile"] = {"enabled": True, "max_speed": 20, "max_steer": 30}
+b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "brain"})
+drives = keepalive_drives(b, 3)
+check(len(drives) >= 3 and all(d == {"cmd": "drive", "speed": 40, "steer": 100}
+                               for d in drives),
+      "AI keep-alive re-sends 40/100: " + repr(drives[:3]))
+
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+b.cfg["human_profile"] = {"enabled": True, "max_speed": 20, "max_steer": 30}
+b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "ui"})
+drives = keepalive_drives(b, 3)
+check(len(drives) >= 3 and all(d == {"cmd": "drive", "speed": 20, "steer": 30}
+                               for d in drives),
+      "human keep-alive re-sends 20/30: " + repr(drives[:3]))
+
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+b._dispatch({"cmd": "drive", "speed": 100, "steer": 200, "src": "cli"})
+drives = keepalive_drives(b, 3)
+check(len(drives) >= 3 and all(d == {"cmd": "drive", "speed": 100, "steer": 200}
+                               for d in drives),
+      "unprofiled cli keep-alive re-sends the full-range values: " + repr(drives[:3]))
+
+# --- T11: src never reaches the serial wire ----------------------------------
+print("T11: src is never forwarded to the ESP")
+b = make_bridge({"enabled": True, "max_speed": 40, "max_steer": 100})
+for cmd in ({"cmd": "drive", "speed": 10, "steer": 0},
+            {"cmd": "pan", "angle": 45},
+            {"cmd": "tilt", "angle": 45},
+            {"cmd": "pan-rel", "delta": 5},
+            {"cmd": "tilt-rel", "delta": -5},
+            {"cmd": "center"},
+            {"cmd": "sweep", "axis": "pan", "from": 0, "to": 90, "steps": 3},
+            {"cmd": "stop"}):
+    for src in ("brain", "ai", "ui", "cli"):
+        sent.clear()
+        b._dispatch(dict(cmd, src=src))
+        check(sent and all("src" not in m for m in sent),
+              "%s src=%s: no src on the wire: %r" % (cmd["cmd"], src, sent))
+
 print()
 if failures:
     print("FAILED: %d check(s) failed" % len(failures))
     sys.exit(1)
-print("OK: all bridge auto-profile + new-command checks passed")
+print("OK: all bridge auto-profile + new-command + src checks passed")
