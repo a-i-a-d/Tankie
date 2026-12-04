@@ -131,15 +131,15 @@ chmod -R a+rX "${PKG_DST}"
 
 # --- 5. config --------------------------------------------------------------
 # The only place the brain config is handled (setup.sh does not back it up
-# again). The backup name carries seconds so a second reset in the same minute
-# cannot overwrite the first backup.
+# again). The backup name is made by mktemp (unique, created by root), so a second
+# reset never overwrites the first backup, and no planted name is followed.
 mkdir -p "$(dirname "${BRAIN_CONF}")"
 log "installing brain configuration …"
 if [ "${RESET_CONF}" -eq 1 ]; then
   if [ -f "${BRAIN_CONF}" ]; then
-    BACKUP="${BRAIN_CONF}.$(date +%m%d%H%M%S)"
-    cp "${BRAIN_CONF}" "${BACKUP}"
-    chmod 0644 "${BACKUP}"
+    BACKUP="$(mktemp "${BRAIN_CONF}.bak.XXXXXX")"   # O_EXCL, root: no predictable name
+    cp -P --remove-destination -- "${BRAIN_CONF}" "${BACKUP}"   # -P: copy a symlink as a link, never its target
+    if [ -f "${BACKUP}" ] && [ ! -L "${BACKUP}" ]; then chmod 0644 -- "${BACKUP}"; fi
     log "  existing config backed up to ${BACKUP}"
   fi
   install -m 0644 "${CONF_SRC}" "${BRAIN_CONF}"

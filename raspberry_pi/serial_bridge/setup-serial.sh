@@ -124,9 +124,9 @@ log "  CLI    -> ${SER_CLI}"
 log "installing serial-bridge config …"
 if [ "${RESET_CONF}" -eq 1 ]; then
   if [ -f "${SER_CONF}" ]; then
-    BACKUP="${SER_CONF}.$(date +%m%d%H%M)"
-    cp "${SER_CONF}" "${BACKUP}"
-    chmod 0644 "${BACKUP}"
+    BACKUP="$(mktemp "${SER_CONF}.bak.XXXXXX")"   # O_EXCL, root: no predictable name
+    cp -P --remove-destination -- "${SER_CONF}" "${BACKUP}"   # -P: copy a symlink as a link, never its target
+    if [ -f "${BACKUP}" ] && [ ! -L "${BACKUP}" ]; then chmod 0644 -- "${BACKUP}"; fi
     log "  existing config backed up to ${BACKUP}"
   fi
   install -m 0644 "${SER_CONF_SRC}" "${SER_CONF}"

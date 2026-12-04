@@ -188,7 +188,7 @@ grep -q -- '--reset-config' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must accept --reset-config"
 grep -q 'if \[ ! -x "${VENV_DIR}/bin/python" \]; then' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must create the venv only when it is missing"
-[ "$(grep -c 'cp "${BRAIN_CONF}"' "${BRAIN_SETUP}")" -eq 1 ] \
+[ "$(grep -c 'cp -P --remove-destination -- "${BRAIN_CONF}"' "${BRAIN_SETUP}")" -eq 1 ] \
   || fail "setup-brain.sh must back up the brain config exactly once"
 grep -q 'set -euo pipefail' "${BRAIN_SETUP}" \
   || fail "setup-brain.sh must use set -euo pipefail"
@@ -377,5 +377,87 @@ chmod 0600 "${tmpd}/etc/brain.yaml"
 rm -rf "${tmpd}"
 ok "the helper sets 1775 on the dir and 0644 pi-owned on the file (idempotent, as $(id -un))"
 
-echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197, #199)"
+# --- 11. root-run writes into /etc/tankie (#199 follow-up) -------------------
+# pi can create new names in /etc/tankie (the dir is sticky, not closed). Anything
+# root writes or reads there by a predictable name can be planted: backups and
+# flash.env must never follow such a name.
+BACKUP_WRITERS=(raspberry_pi/setup.sh raspberry_pi/serial_bridge/setup-serial.sh raspberry_pi/brain/setup-brain.sh)
+for f in "${BACKUP_WRITERS[@]}"; do
+  if grep -nE 'BACKUP=.*date' "$f"; then
+    fail "$f: backup name is predictable (date); use mktemp (see above)"
+  fi
+  if grep -nE '^[[:space:]]*cp ' "$f" | grep -i 'backup' | grep -v 'remove-destination'; then
+    fail "$f: plain cp into a backup name; use cp -P --remove-destination after mktemp"
+  fi
+  grep -qE 'BACKUP="\$\(mktemp "\$\{[A-Z_]+\}\.bak\.XXXXXX"\)"' "$f" \
+    || fail "$f: the backup name must come from mktemp (root creates it, O_EXCL)"
+  grep -qF 'cp -P --remove-destination -- "${' "$f" \
+    || fail "$f: backup copy must be cp -P --remove-destination (never follow a link)"
+done
+ok "backups in setup.sh, setup-serial.sh and setup-brain.sh are made with mktemp and cp -P"
+
+if grep -nE 'cp .*BACKUP|cat .*BACKUP' raspberry_pi/ui/setup-ui.sh >/dev/null; then
+  fail "setup-ui.sh must not back up into /etc/tankie by a predictable name"
+fi
+
+# flash.env: refuse a symlink, and write it through a root temp file + mv.
+grep -qF 'if [ -L "${ESP_ENV}" ]; then' "${setup_sh}" \
+  || fail "setup.sh must check flash.env for a symlink before writing it"
+grep -qF 'ESP_ENV_TMP="$(mktemp "${ESP_ENV}.XXXXXX")"' "${setup_sh}" \
+  || fail "setup.sh must write flash.env through a mktemp file"
+grep -qF 'mv -f -- "${ESP_ENV_TMP}" "${ESP_ENV}"' "${setup_sh}" \
+  || fail "setup.sh must rename the flash.env temp file into place"
+if grep -qE 'cat > "\$\{ESP_ENV\}"' "${setup_sh}"; then
+  fail "setup.sh must not write flash.env by name (cat > through a planted link)"
+fi
+link_line="$(grep -nF 'if [ -L "${ESP_ENV}" ]; then' "${setup_sh}" | head -1 | cut -d: -f1)"
+write_line="$(grep -nF 'mv -f -- "${ESP_ENV_TMP}"' "${setup_sh}" | head -1 | cut -d: -f1)"
+[ "${link_line}" -lt "${write_line}" ] || fail "setup.sh must refuse a symlinked flash.env before writing it"
+ok "setup.sh refuses a symlinked flash.env and writes it through a root temp file"
+
+# flash.env is sourced by four scripts: each uses the same guard function.
+GUARD_SCRIPTS=(raspberry_pi/build.sh raspberry_pi/flash_serial.sh raspberry_pi/flash_ota.sh tests/manual/flash_ota_test.sh)
+extract_guard() { sed -n '/^load_system_flash_env() {/,/^}/p' "$1"; }
+ref_guard="$(extract_guard "${GUARD_SCRIPTS[0]}")"
+[ -n "${ref_guard}" ] || fail "build.sh must define load_system_flash_env"
+for f in "${GUARD_SCRIPTS[@]}"; do
+  [ "$(extract_guard "$f")" = "${ref_guard}" ] \
+    || fail "$f: load_system_flash_env differs from build.sh (keep the copies identical)"
+  if grep -nE '^[[:space:]]*\. /etc/tankie/flash\.env' "$f"; then
+    fail "$f sources /etc/tankie/flash.env directly; use load_system_flash_env"
+  fi
+  grep -qx 'load_system_flash_env' "$f" || fail "$f must call load_system_flash_env"
+done
+grep -qF 'stat -c %u' <<<"${ref_guard}" && grep -qF '[ "${owner}" != 0 ]' <<<"${ref_guard}" \
+  || fail "load_system_flash_env must require an owner of root"
+grep -qF '8#022' <<<"${ref_guard}" || fail "load_system_flash_env must refuse group/world-writable files"
+grep -qF '[ -L "${f}" ]' <<<"${ref_guard}" || fail "load_system_flash_env must refuse symlinks"
+ok "build.sh, flash_serial.sh, flash_ota.sh and the manual test source flash.env only through the owner check"
+
+# Runtime: the guard, extracted from build.sh, run on planted files. Not root here,
+# so a root-owned file cannot be made in this test: the owner case covers "not root".
+gdir="$(mktemp -d "${TMPDIR:-/tmp}/tankie-guard.XXXXXX")"
+printf 'TANKIE_GUARD_MARK=planted\n' > "${gdir}/payload"
+ln -s "${gdir}/payload" "${gdir}/link.env"
+printf 'TANKIE_GUARD_MARK=user\n' > "${gdir}/user.env"
+chmod 0644 "${gdir}/user.env"
+guard_mark() {   # <path> -> prints the marker if the file was sourced, else nothing
+  (
+    unset TANKIE_GUARD_MARK
+    eval "${ref_guard}"
+    load_system_flash_env "$1" 2>/dev/null
+    printf '%s' "${TANKIE_GUARD_MARK:-}"
+  )
+}
+if [ -n "$(guard_mark "${gdir}/link.env")" ]; then rm -rf "${gdir}"; fail "a symlinked flash.env was sourced"; fi
+if [ -n "$(guard_mark "${gdir}/missing.env")" ]; then rm -rf "${gdir}"; fail "a missing flash.env sourced something"; fi
+if [ "$(id -u)" -ne 0 ]; then
+  if [ -n "$(guard_mark "${gdir}/user.env")" ]; then rm -rf "${gdir}"; fail "a flash.env not owned by root was sourced"; fi
+  ok "load_system_flash_env ignores a symlink and a file not owned by root (as $(id -un))"
+else
+  ok "load_system_flash_env ignores a symlink (root run: the not-root-owned case is skipped)"
+fi
+rm -rf "${gdir}"
+
+echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197, #199, #199 follow-up)"
 
