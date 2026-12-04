@@ -44,6 +44,20 @@ def check(cond, label):
         failures.append(label)
 
 
+def wire(obj):
+    """The command as the ESP sees it, without the request id (issue #137).
+
+    Client `drive` lines now carry an integer "id"; keep-alive lines do not.
+    Equality checks compare wire(...) so they test the command, not the id.
+    """
+    return {k: v for k, v in obj.items() if k != "id"}
+
+
+def has_int_id(obj):
+    cid = obj.get("id")
+    return isinstance(cid, int) and not isinstance(cid, bool)
+
+
 class OwnerLock:
     """threading.Lock that remembers which thread holds it (test probe only).
 
@@ -146,8 +160,10 @@ reset_sent()
 b._dispatch({"cmd": "drive", "speed": 0, "steer": 0})
 run_writer_for(b, WINDOW_S)
 lines = drive_lines()
-check(lines == [{"cmd": "drive", "speed": 0, "steer": 0}],
+check([wire(d) for d in lines] == [{"cmd": "drive", "speed": 0, "steer": 0}],
       "exactly one drive 0 0 written (dispatch only, no keep-alive): %r" % lines)
+check(len(lines) == 1 and has_int_id(lines[0]),
+      "the client drive 0 0 line carries an int id: %r" % lines)
 
 # --- K2: drive 40 0 -> keep-alive continues ----------------------------------
 print("K2: non-zero drive -> keep-alive continues")
@@ -158,8 +174,12 @@ run_writer_for(b, WINDOW_S)
 lines = drive_lines()
 check(len(lines) >= 3,
       "non-zero drive is re-sent by keep-alive (%d drive lines)" % len(lines))
-check(all(d == {"cmd": "drive", "speed": 40, "steer": 0} for d in lines),
+check(has_int_id(lines[0]),
+      "the client drive line (first) carries an int id: %r" % lines[:1])
+check(all(wire(d) == {"cmd": "drive", "speed": 40, "steer": 0} for d in lines),
       "every keep-alive line is the non-zero drive: %r" % lines[:3])
+check(all("id" not in d for d in lines[1:]),
+      "keep-alive lines carry no id: %r" % lines[1:3])
 
 # --- K3: non-zero then zero -> keep-alive stops after the zero ---------------
 print("K3: drive 40 0 then drive 0 0 -> keep-alive stops after the zero")
@@ -171,8 +191,10 @@ zero_index = len(drive_lines())  # lines up to and including the zero
 run_writer_for(b, WINDOW_S)
 lines = drive_lines()
 after = lines[zero_index:]
-check(lines[zero_index - 1] == {"cmd": "drive", "speed": 0, "steer": 0},
+check(wire(lines[zero_index - 1]) == {"cmd": "drive", "speed": 0, "steer": 0},
       "zero drive is the last line written by dispatch: %r" % lines[:zero_index])
+check(has_int_id(lines[zero_index - 1]),
+      "the zero drive line carries an int id: %r" % lines[zero_index - 1])
 check(after == [],
       "no keep-alive line after the zero drive: %r" % after)
 with b._active_drive_lock:
@@ -189,8 +211,10 @@ b._dispatch({"cmd": "drive", "speed": 0, "steer": 0})
 n_before = len(drive_lines())
 run_writer_for(b, 0.15)
 lines = drive_lines()
-check(lines[n_before - 1] == {"cmd": "drive", "speed": 0, "steer": 0},
+check(wire(lines[n_before - 1]) == {"cmd": "drive", "speed": 0, "steer": 0},
       "zero drive written at the switch point: %r" % lines[n_before - 1:n_before])
+check(all("id" not in d for d in lines[1:n_before - 1]),
+      "keep-alive lines between the two client drives carry no id")
 check(lines[n_before:] == [],
       "no stale non-zero keep-alive after the zero: %r" % lines[n_before:])
 
@@ -292,11 +316,120 @@ check(blocked_while_gated,
       "_dispatch(drive 0 0) waited for the in-flight keep-alive write")
 with sent_lock:
     k6_lines = [d for d in sent if d.get("cmd") == "drive"]
-check(k6_lines and k6_lines[-1] == {"cmd": "drive", "speed": 0, "steer": 0},
+check(k6_lines and wire(k6_lines[-1]) == {"cmd": "drive", "speed": 0, "steer": 0},
       "last drive line written is 0 0 (no stale 30 after it): %r" % k6_lines)
+check(k6_lines and has_int_id(k6_lines[-1]) and "id" not in k6_lines[0],
+      "client zero drive carries an int id; the gated keep-alive line carries none")
 with b._active_drive_lock:
     check(b._active_drive is None,
           "_active_drive is None after the zero dispatch: %r" % b._active_drive)
+
+# --- K7: #137 ack correlation vs. the #138 zero drive ------------------------
+# A client `drive 0 0` waits for the ack of ITS id. A keep-alive ack (no id)
+# must not confirm it; only the ack echoing the id does. Every wait is an
+# Event or a bounded join; ack_timeout_ms is large only as a hang guard.
+print("K7: id-less keep-alive ack does not confirm a client drive; the id-echo ack does")
+b = make_bridge(ack_timeout_ms=5000)
+reset_sent()
+first_drive = {}
+first_drive_evt = threading.Event()
+orig_send_k7 = b._send_line
+
+
+def record_k7(obj):
+    ok = orig_send_k7(obj)
+    if obj.get("cmd") == "drive" and "id" in obj and not first_drive_evt.is_set():
+        first_drive["line"] = obj
+        first_drive_evt.set()
+    return ok
+
+
+b._send_line = record_k7
+k7_result = {}
+k7_disp = threading.Thread(
+    target=lambda: k7_result.update(r=b._dispatch({"cmd": "drive", "speed": 0, "steer": 0})),
+    name="k7-dispatch", daemon=True)
+k7_disp.start()
+check(first_drive_evt.wait(timeout=5), "dispatch wrote its client drive 0 0 (with an id)")
+cid = first_drive.get("line", {}).get("id")
+check(has_int_id(first_drive.get("line", {})), "client drive id is an int: %r" % cid)
+
+b._on_ack({"type": "ack", "seq": 41})  # keep-alive ack: no id
+k7_disp.join(timeout=0.3)
+check(k7_disp.is_alive() and "r" not in k7_result,
+      "id-less keep-alive ack did NOT confirm the client drive (still waiting)")
+
+b._on_ack({"type": "ack", "seq": 42, "id": cid})  # the ack for this id
+k7_disp.join(timeout=5.0)
+check(not k7_disp.is_alive(), "hang guard: dispatch returned after its id-echo ack")
+r7 = k7_result.get("r") or {}
+check(r7.get("ok") is True and r7.get("seq") == 42,
+      "result is ok:true with the id-echo ack's seq 42: %r" % r7)
+with b._active_drive_lock:
+    check(b._active_drive is None,
+          "_active_drive is None after the zero drive (K7): %r" % b._active_drive)
+
+# Writer loop running afterwards: it must not re-send anything. The check
+# counts real writer iterations (a hook on _check_command_timeout), so it
+# waits for >= 3 ticks instead of sleeping.
+drives_before_writer = len(drive_lines())
+writer_ticks = {"n": 0}
+three_ticks = threading.Event()
+orig_cto_k7 = b._check_command_timeout
+
+
+def counting_cto():
+    orig_cto_k7()
+    writer_ticks["n"] += 1
+    if writer_ticks["n"] >= 3:
+        three_ticks.set()
+
+
+b._check_command_timeout = counting_cto
+k7_writer = threading.Thread(target=b._writer_loop, name="k7-writer", daemon=True)
+k7_writer.start()
+check(three_ticks.wait(timeout=5), "writer loop ran >= 3 ticks after the zero drive")
+b._stop.set()
+k7_writer.join(timeout=5.0)
+check(not k7_writer.is_alive(), "writer thread exited after stop (K7)")
+check(len(drive_lines()) == drives_before_writer,
+      "no keep-alive drive line written after the zero drive (K7): %r"
+      % drive_lines()[drives_before_writer:])
+
+# --- K8: a failed client drive write does not leak its waiter ----------------
+# _send_cmd lets a write exception propagate (no try in it); the socket layer
+# (_handle_client) logs it and closes the connection without a reply. The
+# drive path must behave the same way and clean up after itself.
+print("K8: a raising _send_line during a client drive leaves no waiter and no held lock")
+b = make_bridge()
+reset_sent()
+
+
+def boom(obj):
+    raise OSError("serial write failed (K8)")
+
+
+b._send_line = boom
+raised_drive = raised_cmd = None
+try:
+    b._dispatch({"cmd": "drive", "speed": 30, "steer": 0})
+except OSError as e:
+    raised_drive = e
+try:
+    b._send_cmd("pan", {"cmd": "pan", "angle": 90})
+except OSError as e:
+    raised_cmd = e
+check(raised_drive is not None,
+      "drive: OSError propagates out of _dispatch (as _send_cmd does: %s)" % raised_drive)
+check(raised_cmd is not None,
+      "reference: _send_cmd('pan') also propagates OSError: %s" % raised_cmd)
+with b._ack_lock:
+    pending_left = dict(b._pending)
+check(pending_left == {}, "no waiter leaked into _pending: %r" % pending_left)
+acquired = b._active_drive_lock.acquire(timeout=1.0)
+check(acquired, "_active_drive_lock is not left held after the failed drive")
+if acquired:
+    b._active_drive_lock.release()
 
 print()
 if failures:
