@@ -345,12 +345,17 @@ class BrainAdapter(Adapter):
         except Exception as exc:  # noqa: BLE001
             return {"reply": {"ok": False, "error": f"load_config failed: {exc}"}}
 
-        # In offline (fakes) mode, keep the task file local so we never touch
-        # the real /var/lib/tankie/task.json.
+        # In offline (fakes) mode, keep the task file and the live state file
+        # local so we never touch the real /var/lib/tankie/task.json or mix fake
+        # state into /run/tankie/brain_state.json (#210) of a running brain.
         if fakes:
             import tempfile
-            cfg = dataclasses.replace(cfg, task_file=os.path.join(tempfile.gettempdir(),
-                                                                  "tankie-manual-task.json"))
+            tmp = tempfile.gettempdir()
+            cfg = dataclasses.replace(
+                cfg,
+                task_file=os.path.join(tmp, "tankie-manual-task.json"),
+                brain_state_file=os.path.join(tmp, "tankie-manual-brain-state.json"),
+            )
 
         bridge = None
         grabber = None

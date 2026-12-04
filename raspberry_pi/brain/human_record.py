@@ -20,8 +20,9 @@ The first human tick after a switch counts as "no change".
 Label freshness: ``speed``/``steer`` come from the bridge's ``last_state``, which
 lags the ESP by up to about 1 s and is not cleared when the link drops. So
 nothing is recorded while the bridge reports ``link_up: false``, and nothing is
-recorded for ``_SETTLE_S`` after the recorder first sees drive ``human`` (the
-AI's last speed is still in ``last_state`` then).
+recorded for ``_SETTLE_S`` after the recorder first sees drive ``human``, or
+after the link comes back up (the AI's last speed is still in ``last_state``
+then).
 
 Safety and cost rules:
 
@@ -264,10 +265,9 @@ class HumanDriveRecorder:
         with self._lock:
             if self._full:
                 return False
-            if self._backoff_until is not None and now < self._backoff_until:
-                self._skipped_backoff += 1
-                return False
 
+        # The mode is read before the back-off check, so a human -> ai -> human
+        # toggle during a back-off still resets the settle window (#196 follow-up).
         snap = self._read_modes()
         if snap is None or not snap.drive_human:
             # Not human (or unreadable): record nothing, and forget the camera
@@ -283,7 +283,10 @@ class HumanDriveRecorder:
         pan_tilt = (snap.pan, snap.tilt)
         if not snap.link_up:
             # speed/steer in last_state are stale without a link: record nothing.
+            # The settle window restarts once the link is back (#196 follow-up):
+            # last_state can lag the flap by about a second.
             self._prev_pan_tilt = None
+            self._human_since = None
             with self._lock:
                 self._skipped_link_down += 1
             return False
@@ -295,6 +298,10 @@ class HumanDriveRecorder:
             with self._lock:
                 self._skipped_settling += 1
             return False
+        with self._lock:
+            if self._backoff_until is not None and now < self._backoff_until:
+                self._skipped_backoff += 1
+                return False
         if not self._space_ok(now):
             with self._lock:
                 self._skipped_low_space += 1

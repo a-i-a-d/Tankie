@@ -27,6 +27,7 @@ def _cfg(tmp_path) -> BrainConfig:
             **BrainConfig().__dict__,
             "task_file": str(tmp_path / "task.json"),
             "state_file": str(tmp_path / "state.json"),
+            "brain_state_file": str(tmp_path / "brain_state.json"),
         }
     )
 
@@ -185,3 +186,78 @@ def test_main_once_runs_and_exits_zero(tmp_path, monkeypatch):
 
     rc = brain_main.main(["--once"])
     assert rc == 0
+
+
+# ===========================================================================
+# state: the live file when fresh, the files otherwise (issue #210)
+# ===========================================================================
+def _live(tmp_path, written_at, task="live task"):
+    from brain.live_state import write_live_state
+
+    write_live_state(tmp_path / "brain_state.json",
+                     {"task": task, "tank": None, "last_reflex": {"cmd": "drive"},
+                      "config": {"vlm_model": "m"}},
+                     now=written_at)
+
+
+def test_cmd_state_reads_the_live_file_when_fresh(tmp_path, capsys):
+    import time as _time
+    cfg = _cfg(tmp_path)
+    (tmp_path / "task.json").write_text(json.dumps({"task": "file task"}))
+    _live(tmp_path, _time.time(), task="live task")
+    rc = cmd_state(cfg)
+    assert rc == 0
+    state = json.loads(capsys.readouterr().out)
+    assert state["source"] == "live"
+    assert state["task"] == "live task"              # the brain's view, not the file's
+    assert state["last_reflex"] == {"cmd": "drive"}
+    assert 0.0 <= state["age_s"] < 2.0
+
+
+def test_cmd_state_falls_back_when_the_live_file_is_old(tmp_path, capsys):
+    import time as _time
+    cfg = _cfg(tmp_path)
+    (tmp_path / "task.json").write_text(json.dumps({"task": "file task"}))
+    _live(tmp_path, _time.time() - 30.0)
+    rc = cmd_state(cfg)
+    assert rc == 0
+    state = json.loads(capsys.readouterr().out)
+    assert state["source"] == "files"
+    assert state["live_reason"] == "old"
+    assert state["task"] == "file task"
+    assert state["last_reflex"] is None              # the file view has no live counters
+
+
+def test_cmd_state_falls_back_when_there_is_no_live_file(tmp_path, capsys):
+    cfg = _cfg(tmp_path)
+    rc = cmd_state(cfg)
+    assert rc == 0
+    state = json.loads(capsys.readouterr().out)
+    assert state["source"] == "files"
+    assert state["live_reason"] == "missing"
+
+
+def test_cmd_state_falls_back_on_a_malformed_live_file(tmp_path, capsys):
+    cfg = _cfg(tmp_path)
+    (tmp_path / "brain_state.json").write_text("{not json")
+    rc = cmd_state(cfg)
+    assert rc == 0
+    state = json.loads(capsys.readouterr().out)
+    assert state["source"] == "files"
+    assert state["live_reason"] == "malformed"
+
+
+def test_cmd_state_pretty_shows_the_source(tmp_path, capsys):
+    import time as _time
+    cfg = _cfg(tmp_path)
+    _live(tmp_path, _time.time())
+    assert cmd_state(cfg, pretty=True) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Source: live")
+    assert "Task: live task" in out
+
+
+def test_cmd_state_pretty_names_why_the_live_file_was_not_used(tmp_path, capsys):
+    cfg = _cfg(tmp_path)
+    assert cmd_state(cfg, pretty=True) == 0
+    assert "Source: files (live state missing)" in capsys.readouterr().out

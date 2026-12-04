@@ -82,7 +82,20 @@ regardless of where pytest is invoked from.
   the size scan cannot deadlock `start()` (bounded-call test); the free-space
   floor pauses and resumes; the back-off after a write error; nothing recorded
   while the link is down or in the 1 s after a switch to human; the 0700/0600
-  file modes; a failing recorder does not stop `Brain.start()`.
+  file modes; a failing recorder does not stop `Brain.start()`; the settle
+  window restarts after a link flap and after a human -> ai -> human toggle
+  inside a back-off.
+- `live_state` (#210) — the brain's live state file: the atomic write (same
+  directory, `os.replace`, mode 0644, no temp left behind), the JSON-safe
+  content, the redaction of credential-like keys, the reader's states (fresh,
+  missing, old, malformed, unsupported, oversized), the writer's rate limit and
+  dirty-flag prompt write (a burst is not one write per change; a change is
+  written before the 1 s heartbeat), a failing write (no exception, logged once
+  per interval, the thread survives), the snapshot fields (pending action with
+  age, last VLM decision, health), the deliberation loop's last decision (valid,
+  VLM failure, malformed reply), and the `brain_state_file` key (default, yaml,
+  env, absolute-path check). `test_brain_cli.py` covers `state` reading the live
+  file when fresh and falling back when it is old, missing or malformed.
 - `frame_grab` (T3, #74) — the non-blocking latest-frame contract:
   `read_latest()` returns the last frame from a fake source, `None` before the
   first frame and after `stale_after_s`; a source that stops producing keeps

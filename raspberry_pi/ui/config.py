@@ -13,6 +13,7 @@ Layout (see ``conf/ui.yaml``)::
     bridge_timeout_s: 1.0
     on_driver_disconnect: stay_human  # or switch_to_ai (issue #198)
     task_file: /var/lib/tankie/task.json
+    brain_state_file: /run/tankie/brain_state.json   # the brain's live state (#210)
     auth:
       username: Tankie
       password_hash: scrypt$...     # written by `set-password`; absent = default
@@ -66,6 +67,9 @@ DEFAULT_ON_DRIVER_DISCONNECT = "stay_human"
 # Same file as the brain's task_file (conf/brain.yaml); the UI writes it the way
 # `brain_cli task` does.
 DEFAULT_TASK_FILE = "/var/lib/tankie/task.json"
+# Same file as the brain's brain_state_file (brain/config.py): the brain writes
+# its live state here (tmpfs), and the control tab reads it (issue #210).
+DEFAULT_BRAIN_STATE_FILE = "/run/tankie/brain_state.json"
 _MAX_USERNAME_LEN = 64
 # Serialises read-modify-write of the UI-owned files (ui.yaml, brain.yaml,
 # serial_bridge.yaml) inside this process: two saves at once must not lose keys
@@ -85,6 +89,7 @@ class UIConfig:
     bridge_timeout_s: float = DEFAULT_BRIDGE_TIMEOUT_S
     on_driver_disconnect: str = DEFAULT_ON_DRIVER_DISCONNECT
     task_file: str = DEFAULT_TASK_FILE
+    brain_state_file: str = DEFAULT_BRAIN_STATE_FILE
     username: str = DEFAULT_USERNAME
     # None means "no credentials stored": the default password applies.
     password_hash: Optional[str] = None
@@ -169,6 +174,11 @@ def load_config(path: Optional[str] = None) -> UIConfig:
             f"{resolved}: on_driver_disconnect must be one of "
             + ", ".join(ON_DRIVER_DISCONNECT_CHOICES))
 
+    brain_state_file = _as_str(data, "brain_state_file", DEFAULT_BRAIN_STATE_FILE,
+                               f"{resolved}: ")
+    if not os.path.isabs(brain_state_file):
+        raise ConfigError(f"{resolved}: brain_state_file must be an absolute path")
+
     auth = data.get("auth") or {}
     if not isinstance(auth, dict):
         raise ConfigError(f"{resolved}: auth must be a mapping")
@@ -183,6 +193,7 @@ def load_config(path: Optional[str] = None) -> UIConfig:
         bridge_timeout_s=float(timeout),
         on_driver_disconnect=on_disconnect,
         task_file=_as_str(data, "task_file", DEFAULT_TASK_FILE, f"{resolved}: "),
+        brain_state_file=brain_state_file,
         username=_checked_username(auth, resolved),
         password_hash=password_hash,
         source=str(resolved),

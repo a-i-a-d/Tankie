@@ -28,7 +28,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `brain/setup-brain.sh` | Idempotent installer for the brain service (issue #191), called by `setup.sh`: venv + deps, package copy, config (kept unless `--reset-config`), unit. See [AI brain service](#ai-brain-service-issue-191). |
 | `brain/tankie-brain.service` | systemd unit that runs `python3 -m brain` (`Restart=always`, user `pi`, after the serial bridge). |
 | `tests/brain/` | The brain test suite (issue #75, T4): 81 offline tests covering the schemas, the LocalAI client (mocked), and the frame grabber (fake source). Guarded by the `brain-tests` CI job. Run locally: `pip install -r raspberry_pi/brain/requirements.txt && bash tests/run_brain_tests.sh`. |
-| `ui/` | The Pi UI package (issues #197, #198): a FastAPI app behind HTTP Basic auth. The Control tab (video, joystick, modes, STOP, status, task entry) over `/ws/control`; the Config tab is still a placeholder (#199). Installed by `ui/setup-ui.sh`; see the Pi UI section below. |
+| `ui/` | The Pi UI package (issues #197, #198): a FastAPI app behind HTTP Basic auth. The Control tab (video, joystick, modes, STOP, status, task entry) over `/ws/control`; the Config tab edits the brain, bridge and UI settings (#199). Installed by `ui/setup-ui.sh`; see the Pi UI section below. |
 | `ui/setup-ui.sh` | Idempotent installer for the UI: its own venv, the package copy, `/etc/tankie/ui.yaml` (only if absent), the `tankie-ui` CLI and `tankie-ui.service`. Called by `setup.sh` as a non-fatal step. |
 | `ui/tankie-ui.service` | systemd unit for the UI (user `pi`, `Restart=always`, after `tankie-serial`). |
 | `conf/ui.yaml` | Template for `/etc/tankie/ui.yaml` (UI host, port, bridge socket, login username). |
@@ -133,7 +133,8 @@ makes no VLM calls. A switch to human cancels the task, or keeps it when
 While camera is `human` the brain drives on but sends no pan/tilt. The old
 `reflex_idle_keepalive` option is gone: a key left in `brain.yaml` is ignored,
 with a warning in the log. `brain_cli state` shows the modes from the bridge's
-state file.
+state file. When the brain's live state file is fresh it prints that instead
+(`source: "live"`); otherwise it prints the files view (`source: "files"`).
 
 **Human-drive recording (issue #196).** Off by default. Set `record_human_drive: true`
 in `brain.yaml` (env `TANKIE_RECORD_HUMAN_DRIVE`) to store a camera frame and the
@@ -142,12 +143,20 @@ human's command every `record_human_hz` seconds while drive is `human`, in
 `record_human_max_mb` (500 MB), and pauses below `record_human_min_free_mb` (200 MB)
 of free disk space. The files are private (0600). They hold camera frames: see
 [docs/ai-control.md](../docs/ai-control.md#recording-human-driving-issue-196).
+The same settings are in the Config tab (Brain group).
+
+**Live state file (issue #210).** The brain writes its state (task, pending
+action, last VLM decision, reflex result, modes, recording) to
+`/run/tankie/brain_state.json` (`brain_state_file` in `brain.yaml`) about twice a
+second. It is on tmpfs, so there is no SD-card wear. The Pi UI control tab reads
+it, and `brain_cli state` prints it while it is fresh (`source: "live"`). Details
+in [docs/ai-control.md](../docs/ai-control.md#live-state-file-issue-210).
 
 ## Pi UI (control and config page)
 
 The Pi UI is a small FastAPI app (`ui/`, served by uvicorn) with the human
-control page. The Control tab is described below (issue #198). The Config tab is
-still a placeholder (#199).
+control page. The Control tab is described below (issue #198). The Config tab
+is described further down (issue #199).
 
 | Item | Value |
 |------|-------|
@@ -248,14 +257,24 @@ so a late drive from a lost browser is refused.
 **Task entry.** The task box writes the brain's task file (`task_file` in
 `ui.yaml`, default `/var/lib/tankie/task.json`) the same way `brain_cli task`
 does. Send with the box, clear with **Clear**. The page shows the task the file
-holds. The brain does not publish its pending action, last VLM decision or
-reflex result to disk yet, so the page shows only the task.
+holds.
+
+**Status panel (issue #210).** The panel shows the bridge link, battery, speed
+and steer, the watchdog, the roles, and the brain: its task, its pending action
+(command, values, reason, age), the last VLM decision (time, action, reason,
+latency), the last reflex result, the brain's view of the drive and camera
+modes (and whether it is paused, and why), and the recording status. The brain
+values come from the live state file (`brain_state_file` in `ui.yaml`, default
+`/run/tankie/brain_state.json`), read at most twice a second. If the file is
+missing, older than about 2 s, or unreadable, the panel shows **brain not
+running** (a malformed file is logged once every 30 s). The values are shown as
+text, never as HTML, because the VLM's reason is free text.
 
 **Limits.** The bridge is still the safety net for the serial link, and this is
 a hobby robot on a trusted network.
 
-**Brain package dependency.** The task box imports `brain/task_file.py`, a
-stdlib-only module. The UI venv does not need the brain's packages. The UI finds
+**Brain package dependency.** The task box imports `brain/task_file.py`, and
+the status panel imports `brain/live_state.py`, both stdlib-only modules. The UI venv does not need the brain's packages. The UI finds
 it through `PYTHONPATH=/usr/local/lib/tankie`, where `setup-brain.sh` installs
 the package. If the brain is not installed, the UI still starts, and task entry
 reports "the brain package is not installed" instead.
@@ -266,7 +285,7 @@ The Pi UI's **Config** tab edits the settings that are not live on the Control t
 
 | Group | File | What it edits | Applies |
 |---|---|---|---|
-| Brain | `/etc/tankie/brain.yaml` | model names (VLM, detection, STT, TTS), `reflex_hz`, `deliberate_hz`, `timeouts.chat_s`, `timeouts.vlm_chat_s`, `human_mode_task` (cancel/pause) | after `sudo systemctl restart tankie-brain` |
+| Brain | `/etc/tankie/brain.yaml` | model names (VLM, detection, STT, TTS), `reflex_hz`, `deliberate_hz`, `timeouts.chat_s`, `timeouts.vlm_chat_s`, `human_mode_task` (cancel/pause), human-drive recording (`record_human_drive` on/off, default off; `record_human_hz` 0.01–10; `record_human_max_mb` ≥ 1; `record_human_min_free_mb` ≥ 0) | after `sudo systemctl restart tankie-brain` |
 | Bridge | `/etc/tankie/serial_bridge.yaml` | `auto_profile` and `human_profile` (enabled, max_speed, max_steer), `control_start` (drive/camera), `maintenance_start`, `command_timeout_ms_human` (400–2000 ms; lower values may cut out on Wi-Fi jitter) | after `sudo systemctl restart tankie-serial` |
 | UI | `/etc/tankie/ui.yaml` | `on_driver_disconnect`; username and password | at once; a login change asks you to log in again |
 
@@ -274,7 +293,7 @@ The Pi UI's **Config** tab edits the settings that are not live on the Control t
 - The page shows the restart command after a brain or bridge save. The UI runs as user `pi`, so it cannot restart the services itself.
 - The config tab never shows the password hash. A login change needs the current password.
 - Saves are atomic (temp file in the same directory, then rename). Keys the form does not know are kept. **YAML comments in these files are lost on the first save from the tab**, so keep notes elsewhere.
-- No rollback and no audit trail (decision D20). Recording human driving (#196) and the ESP Wi-Fi and OTA password (part 2 of #199) come later.
+- No rollback and no audit trail (decision D20). The ESP Wi-Fi and OTA password (part 2 of #199) come later.
 - Validation: `raspberry_pi/ui/settings.py` holds the schema (stdlib and PyYAML only, so the UI venv does not need the brain's dependencies). `tests/brain/test_ui_config_drift.py` runs in the brain venv and fails if a default, a choice, or a shipped template drifts from `brain/config.py`, `serial_bridge/bridge.py` `DEFAULTS` or `CONTROL_MODES`.
 
 **File permissions.** The installers hand the three editable files to the UI user, `pi` (owner `pi:pi`): `brain.yaml` and `serial_bridge.yaml` are `0644`, and `ui.yaml` is `0600` because it holds the password hash. `/etc/tankie` is `root:pi 1775` (sticky). Because it is sticky, `pi` can replace only the files it owns there. `mediamtx.yml`, `flash.env` and the `--reset-config` backups stay root-owned and are not writable by `pi`. The sticky bit matters: `mediamtx` runs as root and reads `mediamtx.yml`, and `flash.env` is sourced by root scripts. Re-running the installers fixes the owners and modes of existing files. `setup.sh --reset-config` gives the serial config to `pi` too. **Known trade-off:** a compromised UI process (user `pi`) can change these three files, but not the root files. Removing that write access needs a root helper; it is planned in #219. **Root-run writes in `/etc/tankie`.** `pi` can still create new names in that directory, so root never writes to a predictable name there. A `--reset-config` backup is made with `mktemp` (a unique name, created by root) and copied with `cp -P`, so a planted symlink is copied as a link and never followed. `flash.env` is written through a root temp file and renamed into place, and a symlink at that path is removed first. The flash scripts (`build.sh`, `flash_serial.sh`, `flash_ota.sh`) source `flash.env` only if it is a regular file owned by root and not group- or world-writable; otherwise they warn and ignore it.

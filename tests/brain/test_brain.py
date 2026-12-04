@@ -153,6 +153,8 @@ def _cfg(tmp_path, *, task_file=None, state_file=None) -> BrainConfig:
                           else str(tmp_path / "task.json")),
             "state_file": (str(tmp_path / "state.json") if state_file is not None
                            else str(tmp_path / "state.json")),
+            # #210: the live state file, never the real /run path.
+            "brain_state_file": str(tmp_path / "brain_state.json"),
         }
     )
     return cfg

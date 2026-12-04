@@ -109,6 +109,7 @@ def create_app(
         task_file=cfg.task_file,
         on_driver_disconnect=cfg.on_driver_disconnect,
         timing=timing,
+        brain_state_file=cfg.brain_state_file,
     )
     app.state.control = hub
 

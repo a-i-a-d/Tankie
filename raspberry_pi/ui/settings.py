@@ -130,8 +130,13 @@ BRAIN_FIELDS: Mapping[str, Field] = {
     "timeouts.chat_s": Field("float", 5.0, 0.5, 60.0),
     "timeouts.vlm_chat_s": Field("float", 60.0, 5.0, 600.0),
     "human_mode_task": Field("enum", "cancel", choices=_HUMAN_MODE_TASK),
-    # TODO(#196): record_human_drive (bool, default false) goes here, with the
-    # other brain settings. Add it to the Brain form in index.html too.
+    # Human-drive recording (#196, decision A10: off by default). The ranges are
+    # the ones brain/config.py accepts: record_human_hz in (0, 10], the others
+    # whole numbers (max_mb >= 1, min_free_mb >= 0).
+    "record_human_drive": Field("bool", False),
+    "record_human_hz": Field("float", 2.0, 0.01, 10.0),
+    "record_human_max_mb": Field("int", 500, 1, 1000000),
+    "record_human_min_free_mb": Field("int", 200, 0, 1000000),
 }
 
 BRIDGE_FIELDS: Mapping[str, Field] = {

@@ -119,6 +119,8 @@ def _client(bridge, *, on_disconnect="stay_human", timing=FAST, socket_path=None
         bridge_timeout_s=1.0,
         on_driver_disconnect=on_disconnect,
         task_file=task_file or bridge.task_file,
+        # #210: a per-test path, never the real /run file.
+        brain_state_file=os.path.join(bridge._dir, "brain_state.json"),
     )
     return TestClient(create_app(cfg, control_timing=timing))
 
@@ -190,7 +192,9 @@ def test_state_push_includes_bridge_state_and_brain_task(bridge):
     assert msg["bridge"]["battery"] == 7.42
     assert msg["bridge"]["last_state"]["pan"] == 90
     assert msg["bridge"]["control"] == {"drive": "human", "camera": "human"}
-    assert msg["brain"] == {"task": "drive to the red box"}
+    # #210: the brain object also carries the live state (absent here: stale).
+    assert msg["brain"]["task"] == "drive to the red box"
+    assert msg["brain"]["stale"] is True
     assert bridge.commands("state")[0] == {"cmd": "state", "src": "ui"}
 
 

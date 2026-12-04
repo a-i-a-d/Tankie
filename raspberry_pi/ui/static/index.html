@@ -70,8 +70,13 @@
             <dt>Watchdog</dt><dd id="st-watchdog">–</dd>
             <dt>Drive role</dt><dd id="st-role">–</dd>
             <dt>Camera role</dt><dd id="st-cam-role">–</dd>
+            <dt>Brain</dt><dd id="st-brain">–</dd>
             <dt>Brain task</dt><dd id="st-task">–</dd>
-            <dt>Pending action, last VLM decision, reflex</dt><dd id="st-brain">not published by the brain yet</dd>
+            <dt>Pending action</dt><dd id="st-pending">–</dd>
+            <dt>Last VLM decision</dt><dd id="st-vlm">–</dd>
+            <dt>Reflex</dt><dd id="st-reflex">–</dd>
+            <dt>Brain's modes</dt><dd id="st-brain-modes">–</dd>
+            <dt>Recording</dt><dd id="st-recording">–</dd>
           </dl>
         </div>
 
@@ -127,7 +132,18 @@
               <option value="pause">Pause the task (resumes when drive returns to AI)</option>
             </select>
             <span class="err" data-error-for="human_mode_task"></span></label>
-          <!-- #196 adds record_human_drive here (checkbox, default off). -->
+          <p class="label">Human-drive recording (#196)</p>
+          <label class="check"><input type="checkbox" name="record_human_drive" data-kind="bool"> Record human driving (camera frames and drive commands)</label>
+          <span class="hint">Stores camera frames on the Pi. Off by default. Recording runs only while drive is human.</span>
+          <label class="field">Sample rate (Hz, 0.01–10)
+            <input type="number" name="record_human_hz" data-kind="float" inputmode="decimal" step="any">
+            <span class="err" data-error-for="record_human_hz"></span></label>
+          <label class="field">Stop recording at (MB, 1–1000000)
+            <input type="number" name="record_human_max_mb" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="record_human_max_mb"></span></label>
+          <label class="field">Pause while free space is below (MB, 0–1000000)
+            <input type="number" name="record_human_min_free_mb" data-kind="int" inputmode="numeric" step="1">
+            <span class="err" data-error-for="record_human_min_free_mb"></span></label>
           <div class="actions"><button type="submit">Save brain</button><span class="result" role="status"></span></div>
         </form>
 

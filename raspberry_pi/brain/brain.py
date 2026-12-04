@@ -39,8 +39,11 @@ continues with what it has):
   5. DeliberationLoop  (slow thinker)
   6. HumanDriveRecorder (issue #196; only when ``record_human_drive`` is on;
      reads the grabber and the control modes, never the bridge's drive path)
+  7. the live state writer (issue #210; a thread that writes ``state()`` to
+     ``brain_state_file``, at most every 500 ms; only when that path is set)
 
 Stop order (reverse):
+  0. the live state writer stops first (no snapshot of half-stopped loops)
   1. HumanDriveRecorder.stop()
   2. DeliberationLoop.stop()
   3. ReflexLoop.stop()          (sends final ``drive 0 0``)
@@ -67,6 +70,7 @@ from .config import BrainConfig
 from .control_modes import MODE_POLL_S, ControlModeMonitor, ControlSnapshot
 from .deliberate import DeliberationLoop, read_tank_state
 from .human_record import HumanDriveRecorder
+from .live_state import write_live_state
 from .pending_action import PendingAction
 from .reflex import ReflexController, ReflexLoop
 from .task_queue import TaskQueue
@@ -82,6 +86,13 @@ _TASK_POLL_S = 0.5
 # How long ``run(once=True)`` lets the loops tick before the clean stop
 # (A8: one bounded reflex idle cycle + one deliberation tick if a task is set).
 _ONCE_SETTLE_S = 1.2
+
+# The live state file (issue #210): written at most every _STATE_WRITE_S, and
+# soon after a change (the dirty flag). A failing write is logged at most once
+# per _STATE_LOG_INTERVAL_S.
+_STATE_WRITE_S = 0.5        # the rate limit: at most one write per this interval
+_STATE_HEARTBEAT_S = 1.0    # a write at least this often (keeps written_at fresh)
+_STATE_LOG_INTERVAL_S = 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -128,8 +139,10 @@ class Brain:
       :class:`TaskQueue` **and** the task file (Q5), so in-process and
       CLI/MCP agree.
     * ``state()`` — the full snapshot (A3): ``tank`` (via
-      :func:`read_tank_state`, Q6), ``task``, ``last_reflex``,
-      ``last_deliberation``, ``liveness``, and a ``config`` summary.
+      :func:`read_tank_state`, Q6), ``task``, ``pending_action``,
+      ``last_vlm``, ``last_reflex``, ``last_deliberation``, ``modes``,
+      ``health``, ``liveness``, a ``config`` summary and ``human_recording``.
+      The live state writer publishes it to ``brain_state_file`` (#210).
     """
 
     def __init__(
@@ -176,6 +189,15 @@ class Brain:
         )
         # #196: human-drive recorder, built only when record_human_drive is on.
         self._recorder = recorder if recorder is not None else self._build_recorder()
+
+        # #210: the live state writer. _state_dirty is set (never waited on by
+        # a loop) when something changed; the writer thread does the file I/O.
+        # No brain lock is held by the writer or by the setters.
+        self._state_dirty = threading.Event()
+        self._state_stop = threading.Event()
+        self._state_writer: Optional[threading.Thread] = None
+        self._state_write_errors = 0
+        self._state_log_at: Optional[float] = None
 
         self._lock = threading.Lock()
         # Guards the task (queue + task file) against the poller's read-and-set
@@ -281,6 +303,8 @@ class Brain:
                 # frame is older than this (frozen camera = no motion call).
                 max_frame_age_s=self._cfg.deliberate_max_frame_age_s,
                 modes=self._modes,
+                # #210: publish the state soon after each VLM decision.
+                on_decision=self._mark_state_dirty,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("brain: DeliberationLoop construction failed: %s", exc)
@@ -320,6 +344,7 @@ class Brain:
             self._pending.clear()
         except Exception:  # noqa: BLE001
             pass
+        self._mark_state_dirty()
         if kind == "human" and self._cfg.human_mode_task == "cancel":
             self.clear_task()
             logger.info("brain: drive switched to human; task cancelled")
@@ -356,6 +381,8 @@ class Brain:
 
         # Start the task-file poller (Q5/A5: the cross-process channel).
         self._start_task_poller()
+        # Publish the live state (#210) when a file is configured.
+        self._start_state_writer()
 
     def stop(self) -> None:
         """Stop all components in the reverse order (idempotent, never raises).
@@ -366,6 +393,7 @@ class Brain:
         the tank is never left coasting.
         """
         self._stop_event.set()  # unblock run() (A4: stop() is the exit path)
+        self._stop_state_writer()
         with self._lock:
             if not self._started:
                 self._stop_task_poller()
@@ -514,24 +542,108 @@ class Brain:
             self._task_queue.set(file_task)
             self._last_written_task = file_task
 
+    # -- live state file (issue #210) -----------------------------------
+    def _mark_state_dirty(self) -> None:
+        """Ask the writer to publish soon. Lock-free (an Event); never raises."""
+        try:
+            self._state_dirty.set()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _start_state_writer(self) -> None:
+        if not self._cfg.brain_state_file:
+            return
+        if self._state_writer is not None and self._state_writer.is_alive():
+            return
+        self._state_stop.clear()
+        self._state_writer = threading.Thread(
+            target=self._state_write_loop, name="brain-state-write", daemon=True)
+        self._state_writer.start()
+
+    def _stop_state_writer(self) -> None:
+        self._state_stop.set()
+        t = self._state_writer
+        self._state_writer = None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=2.0)
+
+    def _state_write_loop(self) -> None:
+        """Write the snapshot at most every ``_STATE_WRITE_S``, and soon after a change.
+
+        Each pass waits for the dirty flag for up to ``_STATE_HEARTBEAT_S`` (the
+        timeout is the heartbeat write, which keeps ``written_at`` fresh). A change
+        wakes the pass at once. If the last write was less than ``_STATE_WRITE_S``
+        ago, the pass waits out the rest of that interval, so a burst of changes
+        costs at most one write per interval.
+        """
+        last = -1e9
+        while not self._state_stop.is_set():
+            self._state_dirty.wait(_STATE_HEARTBEAT_S)
+            if self._state_stop.is_set():
+                break
+            gap = time.monotonic() - last
+            if gap < _STATE_WRITE_S and self._state_stop.wait(_STATE_WRITE_S - gap):
+                break
+            # Clear before reading: a change that lands during the write sets the
+            # flag again and is published on the next pass.
+            self._state_dirty.clear()
+            last = time.monotonic()
+            self.write_state_now()
+
+    def write_state_now(self) -> bool:
+        """Write the live snapshot file now (no rate limit). Returns True on success.
+
+        Uses the cached control modes (``peek``), so it does no bridge I/O and
+        never waits on the reflex loop's bridge reads. Never raises: a failure is
+        logged, at most once per ``_STATE_LOG_INTERVAL_S``.
+        """
+        path = self._cfg.brain_state_file
+        if not path:
+            return False
+        try:
+            write_live_state(path, self._snapshot(fresh_modes=False))
+            return True
+        except Exception as exc:  # noqa: BLE001 - publishing must never stop a loop
+            self._state_write_errors += 1
+            now = time.monotonic()
+            if self._state_log_at is None or now - self._state_log_at >= _STATE_LOG_INTERVAL_S:
+                self._state_log_at = now
+                logger.warning(
+                    "brain: could not write the live state file %s: %s (%d failed write(s))",
+                    path, type(exc).__name__, self._state_write_errors)
+            return False
+
     # -- observability (A3: Brain.state() is the MCP state() data source) -
     def state(self) -> dict:
         """Return the full brain state snapshot (A3).
 
         Shape (Q7): ``tank`` (full :class:`TankState` via
-        :func:`read_tank_state`, Q6), ``task``, ``last_reflex``,
-        ``last_deliberation``, ``modes`` (#195: drive/camera mode, maintenance,
-        ``paused`` and ``paused_reason``, pan/tilt), ``liveness``, a
-        ``config`` summary, and ``human_recording`` (#196: the recorder's
-        counters, or ``{"enabled": false}``). ``modes`` reads the bridge (a
-        short socket call, cached), so it is the live view. Never raises.
+        :func:`read_tank_state`, Q6), ``task``, ``pending_action`` (the slot's
+        action and its age, or None), ``last_vlm`` (the last VLM decision, or
+        None), ``last_reflex``, ``last_deliberation``, ``modes`` (#195:
+        drive/camera mode, maintenance, ``paused`` and ``paused_reason``,
+        pan/tilt), ``liveness``, ``health`` (#210: loops running, last reflex
+        tick), a ``config`` summary, and ``human_recording`` (#196: the
+        recorder's counters, or ``{"enabled": false}``). ``modes`` reads the
+        bridge (a short socket call, cached), so it is the live view. Never raises.
         """
+        return self._snapshot(fresh_modes=True)
+
+    def _snapshot(self, *, fresh_modes: bool) -> dict:
+        """The snapshot. ``fresh_modes=False`` reads the cached modes (no bridge I/O)."""
         return {
             "tank": self._tank_state(),
             "task": self._task_queue.current(),
+            "pending_action": self._pending_state(),
+            "last_vlm": self._last_vlm(),
             "last_reflex": self._last_reflex(),
             "last_deliberation": self._last_deliberation(),
-            "modes": self._modes_state(),
+            "modes": self._modes_state(fresh=fresh_modes),
+            "health": {
+                "reflex_running": self._safe_get(self._reflex, "running"),
+                "deliberation_running": self._safe_get(self._deliberation, "running"),
+                "reflex_last_tick": self._safe_get(self._reflex, "last_tick_at"),
+            },
             "liveness": {
                 "reflex_ticks": self._safe_get(self._reflex, "ticks"),
                 "reflex_stops_sent": self._safe_get(self._reflex, "stops_sent"),
@@ -553,11 +665,29 @@ class Brain:
                 "bridge_socket": self._cfg.bridge_socket,
                 "state_file": self._cfg.state_file,
                 "task_file": self._cfg.task_file,
+                "brain_state_file": self._cfg.brain_state_file,
                 "human_mode_task": self._cfg.human_mode_task,
                 "record_human_drive": self._cfg.record_human_drive,
             },
             "human_recording": self._recording_state(),
         }
+
+    def _pending_state(self) -> Optional[dict]:
+        """The pending action and how long ago it was set (#210). Never raises."""
+        try:
+            action = self._pending.get()
+        except Exception:  # noqa: BLE001
+            return None
+        if action is None:
+            return None
+        set_at = self._safe_call(self._pending, "set_time")
+        age = round(time.time() - set_at, 3) if isinstance(set_at, (int, float)) else None
+        return {"action": action, "age_s": age}
+
+    def _last_vlm(self) -> Optional[dict]:
+        """The last VLM decision (#210), or None. Never raises."""
+        value = self._safe_get(self._deliberation, "last_decision")
+        return value if isinstance(value, dict) else None
 
     def _recording_state(self) -> dict:
         """Human-drive recording counters (#196); ``enabled: false`` when off. Never raises."""
@@ -568,10 +698,13 @@ class Brain:
         except Exception:  # noqa: BLE001
             return {"enabled": True, "error": "status unavailable"}
 
-    def _modes_state(self) -> dict:
-        """The control modes and why the brain is paused (issue #195). Never raises."""
+    def _modes_state(self, fresh: bool = True) -> dict:
+        """The control modes and why the brain is paused (issue #195). Never raises.
+
+        ``fresh=False`` returns the cached reading (``peek``), with no bridge I/O.
+        """
         try:
-            snap = self._modes.current()
+            snap = self._modes.current() if fresh else self._modes.peek()
         except Exception:  # noqa: BLE001
             snap = None
         if snap is None:

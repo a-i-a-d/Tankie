@@ -48,6 +48,7 @@ _ENV_OVERRIDES = {
     "TANKIE_RECORD_HUMAN_HZ": "record_human_hz",
     "TANKIE_RECORD_HUMAN_MAX_MB": "record_human_max_mb",
     "TANKIE_RECORD_HUMAN_MIN_FREE_MB": "record_human_min_free_mb",
+    "TANKIE_BRAIN_STATE_FILE": "brain_state_file",
 }
 
 # Keys removed by issue #195 (superseded by the bridge control modes). They are
@@ -121,6 +122,7 @@ _SCALAR_FIELDS = (
     "human_mode_task",
     "state_file",
     "task_file",
+    "brain_state_file",
     "data_log_dir",
     "data_log_max_mb",
     "data_log_keep",
@@ -206,6 +208,12 @@ class BrainConfig:
     # brain_cli.py / the MCP server write the task here; Brain polls it
     # into the in-memory TaskQueue each tick (one tiny read).
     task_file: str = "/var/lib/tankie/task.json"
+    # --- live state snapshot (issue #210) ---
+    # The brain writes Brain.state() here (atomic, at most every 500 ms, and
+    # soon after a change). It is run-time data, so it lives on tmpfs (/run,
+    # created by the serial installer's tmpfiles rule). The Pi UI and brain_cli
+    # read it; it is stale (brain not running) after about 2 s. Must be absolute.
+    brain_state_file: str = "/run/tankie/brain_state.json"
     data_log_dir: str = "/var/lib/tankie/brain"
     data_log_max_mb: int = 10
     data_log_keep: int = 5
@@ -366,6 +374,21 @@ def _coerce_record_human(values: dict) -> None:
     values["record_human_min_free_mb"] = floor
 
 
+def _coerce_brain_state_file(values: dict) -> None:
+    """Validate ``brain_state_file`` in place (issue #210).
+
+    It must be an absolute path string (a relative one would depend on the
+    working directory). Anything else falls back to the default, with a warning.
+    """
+    value = values.get("brain_state_file")
+    if isinstance(value, str) and value.strip() and os.path.isabs(value.strip()):
+        values["brain_state_file"] = value.strip()
+        return
+    default = BrainConfig().brain_state_file
+    logger.warning("brain_state_file=%r must be an absolute path; using %s", value, default)
+    values["brain_state_file"] = default
+
+
 def _coerce_block_classes(value) -> tuple:
     """Normalise the reflex block-class list (YAML list / env string / tuple).
 
@@ -429,6 +452,7 @@ def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -
     values["record_human_drive"] = _coerce_bool(
         "record_human_drive", values.get("record_human_drive"))
     _coerce_record_human(values)
+    _coerce_brain_state_file(values)
 
     return BrainConfig(
         **values,

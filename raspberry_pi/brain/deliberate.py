@@ -41,7 +41,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
 
@@ -266,6 +266,7 @@ class DeliberationLoop:
         user_prompt_template: str = DEFAULT_USER_PROMPT_TEMPLATE,
         max_frame_age_s: float = 5.0,
         modes: Any = None,
+        on_decision: Optional[Callable[[], None]] = None,
     ) -> None:
         self._grabber = grabber
         self._localai = localai
@@ -281,15 +282,60 @@ class DeliberationLoop:
         self._max_frame_age_s = max(0.0, float(max_frame_age_s))
         # #195: a ControlModeMonitor (or None = no mode gate, unit-test use).
         self._modes = modes
+        # #210: called (no arguments, no lock held) after each VLM decision is
+        # recorded, so the brain can publish its state soon. Must not block.
+        self._on_decision = on_decision
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        # #210: the last VLM decision, for Brain.state(). Replaced whole under
+        # _decision_lock, never mutated.
+        self._decision_lock = threading.Lock()
+        self._last_decision: Optional[dict] = None
         # Observability counters (the data log / T7 will use these later).
         self.calls = 0
         self.errors = 0
         self.valid_actions = 0
 
     # -- lifecycle ----------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        """True while the loop thread is alive (issue #210 health)."""
+        t = self._thread
+        return t is not None and t.is_alive()
+
+    @property
+    def last_decision(self) -> Optional[dict]:
+        """The last VLM decision as a dict, or ``None`` before the first call.
+
+        Keys: ``at`` (epoch s), ``ok``, ``latency_s``, ``action`` (the proposed
+        Action dict, or None), ``reason`` (the VLM's reason, cut short), ``error``
+        (a short message, or None). Thread-safe; returns a copy.
+        """
+        with self._decision_lock:
+            d = self._last_decision
+        return dict(d) if d is not None else None
+
+    def _record_decision(self, *, latency_s: float, ok: bool,
+                         action: Optional[dict] = None, error: Optional[str] = None) -> None:
+        """Store the decision for ``last_decision`` and notify. Never raises."""
+        reason = str(action.get("reason") or "")[:300] if action is not None else None
+        entry = {
+            "at": time.time(),
+            "ok": ok,
+            "latency_s": round(max(0.0, float(latency_s)), 3),
+            "action": action,
+            "reason": reason,
+            "error": (str(error)[:160] if error else None),
+        }
+        with self._decision_lock:
+            self._last_decision = entry
+        cb = self._on_decision
+        if cb is not None:
+            try:
+                cb()
+            except Exception as exc:  # noqa: BLE001 - publishing must not break the loop
+                logger.debug("deliberate: on_decision failed: %s", exc)
     def start(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -433,7 +479,9 @@ class DeliberationLoop:
         if not images_b64:
             logger.warning("deliberate: no encodable frames; skipping VLM call")
             return
+        t_call = time.monotonic()
         res = self._localai.chat(messages, images_b64=images_b64, task=task)
+        latency_s = time.monotonic() - t_call
         self.calls += 1
         # #195: the mode may have changed during the call. Drop the answer if
         # drive is no longer ai or the session changed (epoch), so a stale
@@ -447,6 +495,8 @@ class DeliberationLoop:
             self.errors += 1
             err = res.get("error") if isinstance(res, Mapping) else "no result"
             logger.warning("deliberate: VLM call failed: %s", err)
+            self._record_decision(latency_s=latency_s, ok=False,
+                                  error=f"VLM call failed: {err}")
             # #101: the VLM is down — a stale action must not keep the tank
             # moving. Clear the slot; the reflex loop idles to ``drive 0 0``.
             self._clear_pending()
@@ -461,14 +511,17 @@ class DeliberationLoop:
             logger.warning(
                 "deliberate: malformed VLM reply ignored: %s (raw=%r)", exc, raw[:200]
             )
+            self._record_decision(latency_s=latency_s, ok=False, error="malformed VLM reply")
             # #101: no valid action this tick — clear any stale action so the
             # tank stops rather than coasting on the last proposal.
             self._clear_pending()
             return
 
         # 7) write to the pending slot (latest deliberation wins).
-        self._pending.set(action.model_dump())
+        action_dict = action.model_dump()
+        self._pending.set(action_dict)
         self.valid_actions += 1
+        self._record_decision(latency_s=latency_s, ok=True, action=action_dict)
 
         # 8) A4: a `say` field is logged only for now (TTS lands with T10).
         if action.say:

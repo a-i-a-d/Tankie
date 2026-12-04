@@ -166,6 +166,7 @@ def _cfg(tmp_path, **over):
         "task_file": str(tmp_path / "task.json"),
         "state_file": str(tmp_path / "state.json"),
         "data_log_dir": str(tmp_path / "brain"),
+        "brain_state_file": str(tmp_path / "brain_state.json"),
     }
     base.update(over)
     return BrainConfig(**{**BrainConfig().__dict__, **base})
@@ -824,14 +825,19 @@ def test_min_free_mb_zero_disables_the_floor(tmp_path):
 # follow-up: label freshness (link, settle window)
 # ===========================================================================
 def test_link_down_records_nothing(tmp_path):
+    clock = Clock()
     bridge = FakeBridge(state_reply(drive="human", speed=40, link_up=False))
-    rec = _recorder(tmp_path, bridge)
+    rec = _recorder(tmp_path, bridge, clock=clock)
     assert rec.tick() is False
     assert rec.tick() is False
     assert _lines(tmp_path) == [] and _frames(tmp_path) == []
     assert rec.status()["skipped_link_down"] == 2
     bridge.state = state_reply(drive="human", speed=40, link_up=True)
-    assert rec.tick() is True                   # link back: recording resumes
+    # #196 follow-up: the settle window restarts after a link flap, so the
+    # first tick back is still settling; recording resumes once it passes.
+    assert rec.tick() is False
+    clock.t += 1.1
+    assert rec.tick() is True                   # link back and settled: recording resumes
 
 
 def test_link_flag_is_parsed_into_the_snapshot():
@@ -915,3 +921,69 @@ def test_min_free_mb_default_env_and_validation(tmp_path):
     assert c.record_human_min_free_mb == 200
     c = load_config(path=tmp_path / "x.yaml", env={"TANKIE_RECORD_HUMAN_MIN_FREE_MB": "lots"})
     assert c.record_human_min_free_mb == 200
+
+
+# ===========================================================================
+# #210 follow-up: settle window after a link flap and during a back-off
+# ===========================================================================
+def test_link_flap_restarts_the_settle_window(tmp_path):
+    """A link flap restarts the settle window, so the first second back is not recorded.
+
+    last_state can lag the flap by about a second. Before the fix the first tick
+    after the link returned recorded at once (the settle clock was not reset).
+    """
+    clock = Clock()
+    bridge = FakeBridge(state_reply(drive="human", speed=40))
+    rec = _recorder(tmp_path, bridge, clock=clock, settled=False)
+    assert rec.tick() is False                  # first human tick: the settle clock starts
+    clock.t += 1.1
+    assert rec.tick() is True                   # settled: recorded
+    bridge.state = state_reply(drive="human", speed=40, link_up=False)
+    assert rec.tick() is False                  # the flap
+    clock.t += 0.2
+    bridge.state = state_reply(drive="human", speed=40, link_up=True)
+    assert rec.tick() is False                  # link back, but settling again
+    clock.t += 0.5
+    assert rec.tick() is False                  # still inside the 1 s window
+    clock.t += 0.6
+    assert rec.tick() is True                   # 1.3 s after the link came back
+    assert len(_lines(tmp_path)) == 2
+    # settling ticks: the first human tick, the tick the link came back, and the one inside the window
+    assert rec.status()["skipped_settling"] == 3
+
+
+def test_human_ai_human_toggle_during_backoff_restarts_settle(tmp_path, monkeypatch):
+    """A human -> ai -> human toggle inside a write back-off resets the settle window.
+
+    The back-off check used to return before the mode read, so the toggle was
+    never seen. The new human session then looked old: the first tick after the
+    back-off recorded at once, although last_state can still be the AI's. The
+    session below starts 0.6 s before the back-off ends, so only the reset
+    makes that tick settle.
+    """
+    clock = Clock()
+    bridge = FakeBridge(state_reply(drive="human", speed=10))
+    rec = _recorder(tmp_path, bridge, clock=clock, settled=False)
+    assert rec.tick() is False                  # first human tick: the settle clock starts
+    clock.t += 1.1
+
+    def no_space(fd, data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(human_record.os, "write", no_space)
+    assert rec.tick() is False                  # write fails: back-off starts now
+    monkeypatch.undo()
+    write_failed_at = clock.t
+    assert rec.status()["backoff"] is True
+
+    clock.t = write_failed_at + human_record._BACKOFF_S - 0.5
+    bridge.state = state_reply(drive="ai", speed=10)
+    assert rec.tick() is False                  # toggled to ai, still inside the back-off
+    clock.t += 0.1
+    bridge.state = state_reply(drive="human", speed=10)
+    assert rec.tick() is False                  # human again: a new session starts settling
+    clock.t += 0.7                              # back-off over; only 0.7 s into the session
+    assert rec.status()["backoff"] is False
+    assert rec.tick() is False                  # settle window still open: nothing recorded
+    clock.t += 0.5
+    assert rec.tick() is True                   # 1.2 s into the session: recorded
