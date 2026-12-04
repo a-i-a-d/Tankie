@@ -70,6 +70,11 @@ grab_http_timeout_s: 2.0
 # A2 (#80): detection-only obstacle avoidance is implemented but DISABLED by
 # default until depth (T15) lands; flip to true to test it now.
 reflex_obstacle_enabled: false
+# A4 (#80): true (default) = send drive 0 0 every idle tick (a stale drive can
+# never persist). false = send one confirmed stop when the tank goes idle, then
+# stay quiet so a human can drive from the web UI. Obstacle and pending stops
+# are always sent either way.
+reflex_idle_keepalive: true
 # A1 (#80): COCO classes that threaten the tank (configurable list).
 reflex_block_classes: [person, car, truck, bus, bicycle, motorcycle, dog, cat, horse]
 # A2 (#80): geometry — box center within +/-30% of image center x is "in the

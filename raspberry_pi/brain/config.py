@@ -38,6 +38,7 @@ _ENV_OVERRIDES = {
     "TANKIE_GRAB_STALE_S": "grab_stale_after_s",
     "TANKIE_REFLEX_BLOCK_CLASSES": "reflex_block_classes",
     "TANKIE_REFLEX_OBSTACLE_ENABLED": "reflex_obstacle_enabled",
+    "TANKIE_REFLEX_IDLE_KEEPALIVE": "reflex_idle_keepalive",
 }
 
 # --------------------------------------------------------------------------
@@ -94,6 +95,7 @@ _SCALAR_FIELDS = (
     "reflex_steer_around",
     "reflex_arc_speed",
     "reflex_obstacle_enabled",
+    "reflex_idle_keepalive",
     "state_file",
     "task_file",
     "data_log_dir",
@@ -167,6 +169,7 @@ class BrainConfig:
     reflex_steer_around: int = 60          # A3: steer magnitude when avoiding (configurable)
     reflex_arc_speed: int = 40             # forward speed while arcing around a side obstacle (configurable)
     reflex_obstacle_enabled: bool = False  # A2: off until depth (T15); on = detection-only avoidance
+    reflex_idle_keepalive: bool = True     # A4: true = drive 0 0 every idle tick; false = one stop, then quiet
     state_file: str = "/var/lib/tankie/state.json"
     # --- task file (T6, #82; Q5/A5: the cross-process task channel) ---
     # brain_cli.py / the MCP server write the task here; Brain polls it
@@ -242,7 +245,7 @@ def _coerce_bool(name: str, value):
     """
     if not isinstance(value, str):
         return value
-    if name == "reflex_obstacle_enabled":
+    if name in ("reflex_obstacle_enabled", "reflex_idle_keepalive"):
         if value.strip().lower() in ("1", "true", "yes", "on"):
             return True
         if value.strip().lower() in ("0", "false", "no", "off"):
@@ -299,6 +302,8 @@ def load_config(path: Optional[Path] = None, *, env: Optional[Mapping] = None) -
         values.get("reflex_block_classes"))
     values["reflex_obstacle_enabled"] = _coerce_bool(
         "reflex_obstacle_enabled", values.get("reflex_obstacle_enabled"))
+    values["reflex_idle_keepalive"] = _coerce_bool(
+        "reflex_idle_keepalive", values.get("reflex_idle_keepalive"))
 
     return BrainConfig(
         **values,

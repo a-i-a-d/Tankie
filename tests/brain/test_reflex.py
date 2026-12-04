@@ -14,8 +14,9 @@ grabber/localai/bridge to prove the safety invariants:
   * invariant 4 — no frame / detect() failed => ``drive 0 0``;
   * A2 — obstacle avoidance is ON by default-OFF (``reflex_obstacle_enabled``)
     and the switch works both ways;
-  * A4 — idle keep-alive ``drive 0 0`` every tick, or quiet idle when
-    ``idle_keepalive=False``;
+  * A4 — idle keep-alive ``drive 0 0`` every tick, or with
+    ``idle_keepalive=False`` one confirmed stop on going idle and then quiet
+    (obstacle and pending stops are always sent);
   * ``stop()`` always sends one final ``drive 0 0``.
 """
 
@@ -640,16 +641,159 @@ def test_loop_enabled_detect_fail_stops():
 
 
 def test_loop_quiet_idle_when_keepalive_disabled():
-    # A4: idle_keepalive=False + nothing to do => the loop stays silent
+    # A4: idle_keepalive=False + nothing to do => one stop, then the loop
+    # stays silent (it used to send nothing at all, so a driving tank was
+    # never stopped; see the tests below).
     bridge = FakeBridge()
     loop = ReflexLoop(FakeGrabber(_frame()), FakeLocalAI({"ok": True, "detections": []}),
                       controller(), bridge, hz=100, idle_keepalive=False)
     loop.start()
     try:
+        assert _wait_until(lambda: bridge.sent)
         time.sleep(0.15)
-        assert bridge.sent == []
+        assert bridge.sent == [IDLE_CMD]
     finally:
         loop.stop()
+
+
+# ---------------------------------------------------------------------------
+# A4 (#184): idle_keepalive=False sends one stop on idle, then stays quiet.
+# The tests drive _tick() directly so each tick is deterministic.
+# ---------------------------------------------------------------------------
+
+class _Pending:
+    """A pending-action slot: ``get`` / ``clear`` like PendingAction."""
+
+    def __init__(self, value=None):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def clear(self):
+        self.value = None
+
+
+def _tick_loop(*, keepalive=False, enabled=False, grabber=None, localai=None,
+               bridge=None, pending=None):
+    pending = pending if pending is not None else _Pending()
+    loop = ReflexLoop(
+        grabber if grabber is not None else FakeGrabber(_frame()),
+        localai if localai is not None else FakeLocalAI({"ok": True, "detections": []}),
+        controller(enabled=enabled),
+        bridge if bridge is not None else FakeBridge(),
+        pending_action=pending.get,
+        pending_clear=pending.clear,
+        hz=100,
+        idle_keepalive=keepalive,
+    )
+    return loop, pending
+
+
+DRIVE_40 = {"cmd": "drive", "speed": 40, "steer": 0}
+
+
+def test_quiet_driving_to_idle_sends_exactly_one_stop():
+    bridge = FakeBridge()
+    loop, pending = _tick_loop(bridge=bridge, pending=_Pending(dict(DRIVE_40, reason="fwd")))
+    loop._tick()                      # driving
+    pending.clear()                   # deliberation finished -> idle
+    for _ in range(5):
+        loop._tick()
+    # The stop on the driving->idle transition is sent (it was dropped
+    # before #184); the later idle ticks are silent.
+    assert bridge.sent == [{"cmd": "drive", "speed": 40, "steer": 0}, IDLE_CMD]
+
+
+def test_quiet_idle_then_drive_then_idle_stops_again():
+    bridge = FakeBridge()
+    loop, pending = _tick_loop(bridge=bridge)
+    loop._tick()                      # first idle -> one stop
+    loop._tick()                      # quiet
+    pending.value = dict(DRIVE_40, reason="fwd")
+    loop._tick()                      # driving
+    pending.clear()
+    loop._tick()                      # idle again -> stop again
+    loop._tick()                      # quiet
+    assert bridge.sent == [IDLE_CMD, DRIVE_40, IDLE_CMD]
+
+
+def test_quiet_obstacle_stop_is_sent_every_tick():
+    bridge = FakeBridge()
+    localai = FakeLocalAI({"ok": True, "detections": [det("person", IMG_W / 2, 400)]})
+    loop, _ = _tick_loop(keepalive=False, enabled=True, localai=localai, bridge=bridge)
+    for _ in range(3):
+        loop._tick()
+    assert bridge.sent == [IDLE_CMD, IDLE_CMD, IDLE_CMD]
+    assert loop.last_result["reason"] == "stop: person in lane"
+
+
+def test_quiet_pending_stop_is_sent_every_tick():
+    bridge = FakeBridge()
+    loop, _ = _tick_loop(bridge=bridge,
+                         pending=_Pending({"cmd": "drive", "speed": 0, "steer": 0,
+                                           "reason": "hold"}))
+    for _ in range(3):
+        loop._tick()
+    assert bridge.sent == [IDLE_CMD, IDLE_CMD, IDLE_CMD]
+
+
+def test_quiet_unconfirmed_idle_stop_is_retried_until_confirmed():
+    bridge = FakeBridge(result={"ok": False, "error": "bridge timeout"})
+    loop, _ = _tick_loop(bridge=bridge)
+    loop._tick()
+    loop._tick()
+    assert bridge.sent == [IDLE_CMD, IDLE_CMD]   # not marked as stopped
+    bridge.result = {"ok": True}
+    loop._tick()                                  # confirmed now
+    loop._tick()                                  # quiet
+    assert bridge.sent == [IDLE_CMD, IDLE_CMD, IDLE_CMD]
+
+
+def test_quiet_unconfirmed_drive_then_idle_still_sends_stop():
+    bridge = FakeBridge(result={"ok": False, "error": "link down"})
+    loop, pending = _tick_loop(bridge=bridge, pending=_Pending(dict(DRIVE_40, reason="fwd")))
+    loop._tick()                      # drive not confirmed
+    pending.clear()
+    loop._tick()                      # idle: the stop must still go out
+    assert bridge.sent == [DRIVE_40, IDLE_CMD]
+
+
+def test_quiet_invariant4_stop_then_idle_sends_no_extra_stop():
+    bridge = FakeBridge()
+    grabber = FakeGrabber(None)
+    loop, pending = _tick_loop(bridge=bridge, grabber=grabber)
+    loop._tick()                      # no frame -> invariant-4 stop (always sent)
+    assert bridge.sent == [IDLE_CMD]
+    grabber.frame = _frame()
+    loop._tick()                      # idle, already stopped -> nothing
+    assert bridge.sent == [IDLE_CMD]
+    # ...but a later drive followed by idle does stop again.
+    pending.value = dict(DRIVE_40, reason="fwd")
+    loop._tick()
+    pending.clear()
+    loop._tick()
+    assert bridge.sent == [IDLE_CMD, DRIVE_40, IDLE_CMD]
+
+
+def test_quiet_pan_resets_idle_state():
+    bridge = FakeBridge()
+    pan = {"cmd": "pan", "pan": 90, "tilt": None, "reason": "look"}  # Action shape
+    loop, pending = _tick_loop(bridge=bridge, pending=_Pending())
+    loop._tick()                      # idle stop
+    pending.value = pan
+    loop._tick()                      # pan (non-stop) resets the state
+    pending.clear()
+    loop._tick()                      # idle again -> stop again
+    assert bridge.sent == [IDLE_CMD, {"cmd": "pan", "angle": 90}, IDLE_CMD]
+
+
+def test_keepalive_on_sends_stop_every_idle_tick():
+    bridge = FakeBridge()
+    loop, _ = _tick_loop(keepalive=True, bridge=bridge)
+    for _ in range(3):
+        loop._tick()
+    assert bridge.sent == [IDLE_CMD, IDLE_CMD, IDLE_CMD]
 
 
 def test_loop_stop_always_sends_final_idle():
@@ -726,6 +870,29 @@ def test_reflex_obstacle_enabled_env_bool(tmp_path):
     assert c.reflex_obstacle_enabled is True
     c2 = load_config(path=y, env={"TANKIE_REFLEX_OBSTACLE_ENABLED": "off"})
     assert c2.reflex_obstacle_enabled is False
+
+
+def test_reflex_idle_keepalive_default_and_shipped_yaml():
+    from brain.config import BrainConfig, default_config_path, load_config
+    assert BrainConfig().reflex_idle_keepalive is True   # default unchanged
+    # the shipped conf/brain.yaml sets the key (and keeps the default)
+    assert load_config(path=default_config_path(), env={}).reflex_idle_keepalive is True
+
+
+def test_reflex_idle_keepalive_yaml_and_env(tmp_path):
+    from brain.config import load_config
+    y = tmp_path / "brain.yaml"
+    y.write_text("reflex_idle_keepalive: false\n")
+    assert load_config(path=y, env={}).reflex_idle_keepalive is False
+    y2 = tmp_path / "brain2.yaml"
+    y2.write_text("vlm_model: m\n")
+    c = load_config(path=y2, env={"TANKIE_REFLEX_IDLE_KEEPALIVE": "false"})
+    assert c.reflex_idle_keepalive is False
+    c2 = load_config(path=y2, env={"TANKIE_REFLEX_IDLE_KEEPALIVE": "on"})
+    assert c2.reflex_idle_keepalive is True
+    # env wins over yaml
+    c3 = load_config(path=y, env={"TANKIE_REFLEX_IDLE_KEEPALIVE": "1"})
+    assert c3.reflex_idle_keepalive is True
 
 
 # ===========================================================================
