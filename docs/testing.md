@@ -110,6 +110,8 @@ any failure.
   socket; run locally with `bash tests/run_ui_tests.sh`). See
   [raspberry_pi/README.md](../raspberry_pi/README.md#pi-ui-control-and-config-page).
 - `bridge-safety` — bridge safety invariants.
+- `ui-tests` also runs the latency tool's tests (`tests/ui/test_latency_tool.py`,
+  see [tools/latency/README.md](../tools/latency/README.md)).
 - `vlm-bench` — the VLM benchmark harness (see
   [tools/vlm-benchmark/README.md](../tools/vlm-benchmark/README.md)).
 - `firmware-build` — compiles the complete sketch with arduino-cli

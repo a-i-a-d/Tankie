@@ -283,6 +283,15 @@ sudo systemctl restart tankie-serial        # restart (the motors stop until the
 Keep `keepalive_ms` well below `WatchdogSec / 2` (2500 ms). The watchdog pings from the
 writer loop, so a longer keep-alive period would make the pings late.
 
+## Control-path latency (issue #202)
+
+`tools/latency/measure_latency.py` measures the software latency of the human
+control path (UI WebSocket round trip, bridge socket round trip, and the
+bridge→ESP ack with an opt-in zero drive). Run it with the UI venv's Python
+(`/usr/local/lib/tankie/ui-venv/bin/python`) in each scenario (idle, brain
+running, streaming), and append each run to a JSON-lines file to compare. It
+never moves the tank. See [tools/latency/README.md](../tools/latency/README.md).
+
 ## WiFi watchdog
 
 The Pi Zero 2 W's on-board WiFi (`wlan0`, BCM43430B0 / `brcmfmac`) has a
