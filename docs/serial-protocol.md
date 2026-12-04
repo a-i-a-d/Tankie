@@ -142,10 +142,12 @@ joystick — and matches the intuitive / VLM-output convention.
   completion; `stop` (or an explicit pan/tilt) cancels it.
 
 The **autonomous drive profile** is enforced in the bridge
-(`raspberry_pi/conf/serial_bridge.yaml` → `auto_profile`): AI-issued `drive`
-commands are clamped to `max_speed`/`max_steer` before they reach the ESP, and
-the 250 ms keep-alive re-sends the clamped values. Manual (CLI / Web UI)
-traffic is not clamped.
+(`raspberry_pi/conf/serial_bridge.yaml` → `auto_profile`): every `drive` that
+arrives on the bridge socket (brain, `ai_control.py`, `tankie-serial.py` in
+socket mode, manual-test bridge layer) is clamped to `max_speed`/`max_steer`
+before it reaches the ESP, and the 250 ms keep-alive re-sends the clamped
+values. The web UI (direct ESP WebSocket) and `tankie-serial.py --raw` bypass
+the bridge and are not clamped.
 
 ## Pi-side bridge (`raspberry_pi/serial_bridge/`)
 
