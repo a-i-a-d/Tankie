@@ -55,6 +55,17 @@ MEDIAMTX_SHA256="6a3aa635fb60ea9b8d566ec306f0a42ff1b6b52a3942bc2baffbe55880d4c3d
 # the OTA flasher can talk to.
 ELEGANTOTA_VERSION="4.0.0"
 
+# arduino-cli release pinned to the same version CI uses (.github/workflows/
+# tests.yml, firmware-build). Installed from the release tarball, never from the
+# repo's master install.sh (issue #162). One SHA256 per Linux build, taken from
+# the official checksums file of the v1.5.1 release:
+#   https://github.com/arduino/arduino-cli/releases/download/v1.5.1/1.5.1-checksums.txt
+ARDUINO_CLI_VERSION="1.5.1"
+ARDUINO_CLI_BIN="/usr/local/bin/arduino-cli"
+ARDUINO_CLI_SHA256_ARMV7="890af36e9873606e4dfa743534846186621b9f3a339175ea3ec481adecf07143"
+ARDUINO_CLI_SHA256_ARM64="1e69e077479f300614d4551334e0a33f08ee40b04315d83b8e7e0e94f0d0ee62"
+ARDUINO_CLI_SHA256_X86_64="28a8e119c498a25607821c36cb2dc49e8463941b261a0d99091baa7bc692dd2b"
+
 # --- system install locations (issue #53: everything location-independent) ---
 # mediamtx lives in /usr/local (not /opt) and its config is in /etc/tankie,
 # matching the serial-bridge layout below. All under /etc/tankie so the Pi
@@ -94,9 +105,10 @@ SER_SETUP="${SCRIPT_DIR}/serial_bridge/setup-serial.sh"
 
 # Forward --reset-config (if the caller passed it) into the serial-bridge install.
 SER_SETUP_ARGS=()
+RESET_CONFIG=0
 for arg in "$@"; do
   case "${arg}" in
-    --reset-config) SER_SETUP_ARGS+=("--reset-config") ;;
+    --reset-config) SER_SETUP_ARGS+=("--reset-config"); RESET_CONFIG=1 ;;
     *) : ;;
   esac
 done
@@ -111,6 +123,14 @@ done
 log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Temp dirs created below are removed by this single EXIT trap. Blocks only
+# assign their variable (TMP, ACLI_TMP); add new ones here rather than setting
+# another `trap ... EXIT`, which would replace this one.
+TMP=""
+ACLI_TMP=""
+cleanup() { rm -rf "${TMP:-}" "${ACLI_TMP:-}"; }
+trap cleanup EXIT
 
 # --- 0. sanity checks -------------------------------------------------------
 [ "$(id -u)" -eq 0 ] || die "Please run as root (sudo bash setup.sh)"
@@ -157,7 +177,6 @@ fi
 if [ "${need_download}" -eq 1 ]; then
   log "Downloading mediamtx ${MEDIAMTX_VERSION} (${MEDIAMTX_ARCH})..."
   TMP="$(mktemp -d)"
-  trap 'rm -rf "${TMP}"' EXIT
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL -o "${TMP}/mediamtx.tar.gz" "${MEDIAMTX_URL}"
   else
@@ -206,16 +225,44 @@ sleep 1
 # mediamtx setup.
 ARDUINO_CLI="$(command -v arduino-cli || true)"
 if [ -z "${ARDUINO_CLI}" ]; then
-  log "arduino-cli not found — installing to /usr/local/bin …"
-  if command -v curl >/dev/null 2>&1; then
-    if curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh \
-        | BINDIR=/usr/local/bin sh; then
-      ARDUINO_CLI=/usr/local/bin/arduino-cli
-    else
-      warn "arduino-cli install failed — the ESP build/flash helpers will not work until you install it"
-    fi
+  log "arduino-cli not found — installing ${ARDUINO_CLI_VERSION} to ${ARDUINO_CLI_BIN} …"
+  # Pick the pinned release asset for this machine: 64-bit Pi OS = aarch64,
+  # 32-bit Pi OS = armv7l, x86_64 for dev hosts. (The mediamtx block above only
+  # pins arm64.) Anything else falls through to a manual-install warning.
+  ARDUINO_CLI_ASSET=""
+  ARDUINO_CLI_SHA256=""
+  case "$(uname -m)" in
+    aarch64|arm64) ARDUINO_CLI_ASSET="Linux_ARM64"; ARDUINO_CLI_SHA256="${ARDUINO_CLI_SHA256_ARM64}" ;;
+    armv7l)        ARDUINO_CLI_ASSET="Linux_ARMv7"; ARDUINO_CLI_SHA256="${ARDUINO_CLI_SHA256_ARMV7}" ;;
+    x86_64)        ARDUINO_CLI_ASSET="Linux_64bit"; ARDUINO_CLI_SHA256="${ARDUINO_CLI_SHA256_X86_64}" ;;
+    *) : ;;
+  esac
+  if [ -z "${ARDUINO_CLI_ASSET}" ]; then
+    warn "no pinned arduino-cli build for '$(uname -m)' — install it manually for the ESP build/flash path"
   else
-    warn "curl not available — cannot auto-install arduino-cli; install it manually for the ESP build/flash path"
+    ARDUINO_CLI_URL="https://github.com/arduino/arduino-cli/releases/download/v${ARDUINO_CLI_VERSION}/arduino-cli_${ARDUINO_CLI_VERSION}_${ARDUINO_CLI_ASSET}.tar.gz"
+    ACLI_TMP="$(mktemp -d)"
+    DOWNLOADED=0
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o "${ACLI_TMP}/arduino-cli.tar.gz" "${ARDUINO_CLI_URL}" && DOWNLOADED=1
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -O "${ACLI_TMP}/arduino-cli.tar.gz" "${ARDUINO_CLI_URL}" && DOWNLOADED=1
+    else
+      warn "curl/wget not available — cannot download arduino-cli; install it manually for the ESP build/flash path"
+    fi
+    if [ "${DOWNLOADED}" -ne 1 ]; then
+      warn "arduino-cli download failed — the ESP build/flash helpers will not work until you install it"
+    else
+      # A checksum mismatch is fatal: never install a binary we could not verify.
+      log "Verifying SHA256 checksum of arduino-cli..."
+      ACTUAL="$(sha256sum "${ACLI_TMP}/arduino-cli.tar.gz" | awk '{print $1}')"
+      [ "${ACTUAL}" = "${ARDUINO_CLI_SHA256}" ] || die "arduino-cli checksum mismatch! Got ${ACTUAL}, expected ${ARDUINO_CLI_SHA256}"
+      log "Checksum OK"
+      tar -xzf "${ACLI_TMP}/arduino-cli.tar.gz" -C "${ACLI_TMP}" arduino-cli
+      install -m 0755 "${ACLI_TMP}/arduino-cli" "${ARDUINO_CLI_BIN}"
+      ARDUINO_CLI="${ARDUINO_CLI_BIN}"
+      log "Installed arduino-cli to ${ARDUINO_CLI_BIN}"
+    fi
   fi
 fi
 [ -n "${ARDUINO_CLI}" ] || warn "arduino-cli still missing — skipping the esp8266 core install"
@@ -300,7 +347,7 @@ fi
 # (auto_profile tuning, port changes) survive a re-run. --reset-config is the
 # escape hatch: when forwarded, the existing file is backed up (MMDDhhmm) and
 # the template replaces it.
-if [ "${SER_SETUP_ARGS[@]}" = "--reset-config" ]; then
+if [ "${RESET_CONFIG}" -eq 1 ]; then
   if [ -f "${TANKIE_SER_CONF}" ]; then
     BACKUP="${TANKIE_SER_CONF}.$(date +%m%d%H%M)"
     cp "${TANKIE_SER_CONF}" "${BACKUP}"

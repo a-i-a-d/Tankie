@@ -37,7 +37,11 @@ UDEV_RULE="/etc/udev/rules.d/99-tankie-serial.rules"
 STATE_DIR="/var/lib/tankie"
 SOCK_DIR="/run/tankie"
 
-# Accept --reset-config (forwarded by setup.sh)
+log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
+
+# Accept --reset-config (forwarded by setup.sh). Helpers are defined above so
+# an unknown option reports cleanly instead of "warn: command not found" (#162).
 RESET_CONF=0
 for arg in "$@"; do
   case "${arg}" in
@@ -45,9 +49,6 @@ for arg in "$@"; do
     *) warn "unknown option: ${arg}" ;;
   esac
 done
-
-log()  { printf '\033[1;32m[setup]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[setup]\033[0m %s\n' "$*" >&2; }
 
 if [ "$(id -u)" -ne 0 ]; then
   warn "this script should be run as root (setup.sh forwards it as root)"
