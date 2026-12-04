@@ -83,6 +83,9 @@ class ControlTiming:
     keepalive_s: float = 0.2       # re-send the held drive at least this often
     heartbeat_timeout_s: float = 1.0
     state_poll_s: float = 0.5      # bridge state cache lifetime / push period
+    # The keep-alive re-sends a held drive only while the driver's own drive
+    # messages are this fresh. A heartbeat alone never keeps motion going.
+    drive_fresh_s: float = 0.3
 
 
 class _BadRequest(Exception):
@@ -124,6 +127,8 @@ class ControlHub:
         self._stop_latched = False
         self._drive: Tuple[int, int] = _ZERO
         self._last_drive_sent = 0.0
+        self._last_drive_msg = -1e9   # last drive message from the driver
+        self._tasks: set = set()      # hub-owned background work (driver loss)
 
         # Bridge state cache: (monotonic time, state dict or None, error or None).
         self._cache: Tuple[float, Optional[Dict[str, Any]], Optional[str]] = (-1e9, None, "not polled yet")
@@ -143,8 +148,7 @@ class ControlHub:
         self._clients.pop(client.id, None)
         if self._camera_operator is client:
             self._free_camera("disconnect")
-        if self._driver is client:
-            await self._driver_lost("disconnect")
+        self._lose_driver(client, "disconnect")
 
     @property
     def timing(self) -> ControlTiming:
@@ -284,8 +288,10 @@ class ControlHub:
             else:
                 return [_error("not_driver", "you are watching: take over to drive")]
 
+        self._last_drive_msg = self._clock()
         if neutral:
             # Release: forward once (the bridge needs the zero) and re-arm the latch.
+            # The zero is set before the send, so it holds even if the bridge is down.
             self._stop_latched = False
             self._drive = _ZERO
             reply = await self._send_drive(0, 0)
@@ -296,7 +302,12 @@ class ControlHub:
 
         self._drive = (speed, steer)
         self._last_drive_sent = self._clock()
-        reply = await self._send_drive(speed, steer)
+        try:
+            reply = await self._send_drive(speed, steer)
+        except BridgeUnavailable:
+            # Fresh stick input is needed after an outage: never resend this drive.
+            self._drive = _ZERO
+            raise
         if reply is None:
             return [_error("stopped", "stopped: release the stick before driving again")]
         return _maybe_error("drive", reply)
@@ -426,24 +437,38 @@ class ControlHub:
 
     # -- driver loss, keep-alive, heartbeat ------------------------------------
 
-    async def _driver_lost(self, reason: str) -> None:
+    def _lose_driver(self, client: Client, reason: str) -> None:
+        """Drop the driver role now; the stop runs in a hub-owned task.
+
+        The task that noticed the loss (often another connection's tick, or this
+        connection's own handler) may be cancelled mid-way. The stop and the
+        switch_to_ai step must not depend on it, so they are not awaited here.
+        """
+        if self._driver is not client:
+            return
         self._driver = None
+        self._drive = _ZERO
+        self._needs_takeover = True
+        log.warning("control: driver lost (%s)", reason)
+        task = asyncio.get_running_loop().create_task(self._driver_loss_steps(reason))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _driver_loss_steps(self, reason: str) -> None:
         try:
             await self._send_stop()
         except BridgeUnavailable as exc:
             log.error("control: driver lost (%s) and the stop failed: %s", reason, exc)
-        log.warning("control: driver lost (%s); stop sent", reason)
+        log.warning("control: stop sent after the driver was lost (%s)", reason)
         self._invalidate_cache()
         if self._on_disconnect == "switch_to_ai":
             try:
                 await self._bridge({"cmd": "control", "drive": "ai"})
-                self._needs_takeover = False
+                if self._driver is None:
+                    self._needs_takeover = False
                 log.warning("control: drive handed to ai after the driver was lost")
             except BridgeUnavailable as exc:
                 log.error("control: could not switch drive to ai: %s", exc)
-                self._needs_takeover = True
-        else:
-            self._needs_takeover = True
 
     async def tick(self) -> None:
         """Run the liveness checks. Safe to call from every connection's loop."""
@@ -456,17 +481,21 @@ class ControlHub:
         if driver is None:
             return
         if now - driver.last_seen > self._t.heartbeat_timeout_s:
-            if self._driver is driver:
-                await self._driver_lost("silent")
+            self._lose_driver(driver, "silent")
             return
-        if self._drive != _ZERO and not self._stop_latched \
-                and now - self._last_drive_sent >= self._t.keepalive_s and self._driver is driver:
-            self._last_drive_sent = now
-            speed, steer = self._drive
-            try:
-                await self._send_drive(speed, steer)
-            except BridgeUnavailable as exc:
-                log.warning("control: keep-alive drive failed: %s", exc)
+        if self._drive != _ZERO and not self._stop_latched and self._driver is driver:
+            if now - self._last_drive_msg > self._t.drive_fresh_s:
+                # No fresh stick input (heartbeats only): stop re-sending the drive.
+                self._drive = _ZERO
+            elif now - self._last_drive_sent >= self._t.keepalive_s:
+                self._last_drive_sent = now
+                speed, steer = self._drive
+                try:
+                    await self._send_drive(speed, steer)
+                except BridgeUnavailable as exc:
+                    # Stop re-sending after a failed write: fresh input is needed.
+                    self._drive = _ZERO
+                    log.warning("control: keep-alive drive failed: %s", exc)
 
     # -- snapshot -------------------------------------------------------------
 

@@ -5,7 +5,9 @@ in for ``serial_bridge``. Intervals are injected small (see ``FAST``), and waits
 are bounded polls, so the tests are quick without fixed sleeps.
 """
 
+import asyncio
 import base64
+import contextlib
 import json
 import os
 import shutil
@@ -20,7 +22,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from ui.app import create_app
 from ui.config import UIConfig
-from ui.control import ControlTiming
+from ui.control import ControlHub, ControlTiming
 
 DEFAULT_AUTH = {"Authorization": "Basic " + base64.b64encode(b"Tankie:Tankie").decode("ascii")}
 FAST = ControlTiming(tick_s=0.05, keepalive_s=0.2, heartbeat_timeout_s=1.0, state_poll_s=0.5)
@@ -33,6 +35,8 @@ class FakeBridge:
         self.control = {"drive": "human", "camera": "human"}
         self.maintenance = False
         self.hold_drive_speed = None  # a drive with this speed blocks until hold_event is set
+        self.down = False             # True: close without a reply, like a restarting bridge
+        self.up_at = None             # set by tests when the bridge comes back
         self.hold_event = threading.Event()
         self._records = []  # (monotonic time, command dict), in arrival order
         self._lock = threading.Lock()
@@ -44,6 +48,8 @@ class FakeBridge:
         class Handler(socketserver.StreamRequestHandler):
             def handle(self):
                 cmd = json.loads(self.rfile.readline(65536))
+                if outer.down:
+                    return  # no reply: the UI sees "closed without a response"
                 with outer._lock:
                     outer._records.append((time.monotonic(), cmd))
                 if cmd.get("cmd") == "drive" and cmd.get("speed") == outer.hold_drive_speed:
@@ -329,7 +335,11 @@ def test_keepalive_resends_while_deflected_then_one_zero_on_release(bridge):
         with c.websocket_connect("/ws/control", headers=DEFAULT_AUTH) as ws:
             ws.send_json({"type": "drive", "speed": 50, "steer": 0})
             end = time.monotonic() + 0.9
-            while time.monotonic() < end:  # the browser's heartbeat, stick held
+            next_drive = time.monotonic() + 0.25
+            while time.monotonic() < end:  # stick held: a drive message every 0.25 s, heartbeats between
+                if time.monotonic() >= next_drive:
+                    ws.send_json({"type": "drive", "speed": 50, "steer": 0})
+                    next_drive += 0.25
                 ws.send_json({"type": "hb"})
                 time.sleep(0.05)
             ws.send_json({"type": "drive", "speed": 0, "steer": 0})
@@ -630,3 +640,99 @@ def test_stop_waits_for_the_drive_in_flight_and_nothing_drive_like_follows(bridg
     stop_at = motion.index(("stop", None))
     assert motion[:stop_at] == [("drive", 50)]        # the in-flight drive finished first
     assert motion[stop_at:] == [("stop", None)]       # the stop is the last motion command
+
+
+# --- keep-alive needs fresh stick input (safety, #198 review) ----------------
+
+def _after_up(bridge):
+    return [x for t, x in bridge.records()
+            if x.get("cmd") == "drive" and x["speed"] != 0 and t > bridge.up_at]
+
+
+def _hb_for(ws, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:  # the browser's heartbeat only
+        ws.send_json({"type": "hb"})
+        time.sleep(0.05)
+
+
+def test_outage_with_heartbeats_only_never_resumes_the_held_drive(bridge):
+    timing = ControlTiming(tick_s=0.02, keepalive_s=0.05, heartbeat_timeout_s=5.0, state_poll_s=0.2)
+    with _client(bridge, timing=timing) as c:
+        with c.websocket_connect("/ws/control", headers=DEFAULT_AUTH) as ws:
+            ws.send_json({"type": "drive", "speed": 200, "steer": 0})
+            assert bridge.wait_for(lambda cmds: any(x.get("speed") == 200 for x in cmds))
+            bridge.down = True                 # the bridge goes away with the stick held
+            _hb_for(ws, 0.6)                   # no drive messages, no zero: heartbeats only
+            bridge.up_at = time.monotonic()
+            bridge.down = False                # the bridge is back
+            _hb_for(ws, 0.8)
+    assert _after_up(bridge) == []
+
+
+def test_heartbeats_alone_stop_the_keep_alive_after_the_freshness_window(bridge):
+    timing = ControlTiming(tick_s=0.02, keepalive_s=0.05, heartbeat_timeout_s=5.0, state_poll_s=0.5)
+    with _client(bridge, timing=timing) as c:
+        with c.websocket_connect("/ws/control", headers=DEFAULT_AUTH) as ws:
+            ws.send_json({"type": "drive", "speed": 120, "steer": 0})
+            last_drive_msg = time.monotonic()
+            _hb_for(ws, 0.9)  # the stick is gone (no more drive messages); heartbeats go on
+    resends = [t for t, x in bridge.records() if x.get("cmd") == "drive" and x["speed"] == 120]
+    assert len(resends) >= 2                       # the keep-alive did run while fresh
+    assert max(resends) <= last_drive_msg + 0.3 + 0.15  # ...and stopped with the window
+
+
+def test_release_while_the_bridge_is_down_then_recovery_sends_no_drive(bridge):
+    timing = ControlTiming(tick_s=0.02, keepalive_s=0.05, heartbeat_timeout_s=5.0, state_poll_s=0.2)
+    with _client(bridge, timing=timing) as c:
+        with c.websocket_connect("/ws/control", headers=DEFAULT_AUTH) as ws:
+            ws.send_json({"type": "drive", "speed": 200, "steer": 0})
+            assert bridge.wait_for(lambda cmds: any(x.get("speed") == 200 for x in cmds))
+            bridge.down = True
+            ws.send_json({"type": "drive", "speed": 0, "steer": 0})  # the release
+            assert recv_until(ws, is_("error", code="bridge"))
+            bridge.up_at = time.monotonic()
+            bridge.down = False
+            _hb_for(ws, 0.5)
+    assert _after_up(bridge) == []
+
+
+def test_driver_loss_steps_survive_cancellation_of_the_task_that_found_it():
+    # The connection whose tick noticed a silent driver is cancelled while the
+    # stop is in flight. The stop and the switch_to_ai step must still complete.
+    async def scenario():
+        sent = []
+        gate = asyncio.Event()
+
+        async def send(cmd):
+            sent.append(cmd)
+            if cmd["cmd"] == "stop":
+                await gate.wait()
+            if cmd["cmd"] == "state":
+                return {"control": {"drive": "human", "camera": "human"}, "last_state": {}}
+            return {"ok": True, "control": {"drive": "ai", "camera": "human"}}
+
+        hub = ControlHub(send=send, task_file="/nonexistent/task.json",
+                         on_driver_disconnect="switch_to_ai", clock=time.monotonic)
+        driver = hub.connect()
+        hub._claim(driver)
+        driver.last_seen = -1e9  # silent for ever
+        finder = asyncio.create_task(hub.tick())
+        for _ in range(300):
+            if any(c["cmd"] == "stop" for c in sent):
+                break
+            await asyncio.sleep(0.01)
+        finder.cancel()  # the connection that found the silent driver goes away
+        with contextlib.suppress(asyncio.CancelledError):
+            await finder
+        gate.set()
+        for _ in range(300):
+            if any(c["cmd"] == "control" for c in sent):
+                break
+            await asyncio.sleep(0.01)
+        return sent, hub._needs_takeover
+
+    sent, needs_takeover = asyncio.run(scenario())
+    assert [c["cmd"] for c in sent if c["cmd"] in ("stop", "control")] == ["stop", "control"]
+    assert sent[-1] == {"cmd": "control", "drive": "ai", "src": "ui"}
+    assert needs_takeover is False

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -60,10 +61,21 @@ def write_task_file(path: Any, task: Optional[str]) -> bool:
         parent = str(p.parent)
         if parent and parent not in (".",):
             p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".tmp")
-        with open(tmp, "w") as f:
-            json.dump(payload, f, indent=2)
-        os.replace(tmp, p)
+        # A unique temp file in the same directory: two writers (two UI tabs, or
+        # the UI and brain_cli) must not share one name. Same directory, so the
+        # rename stays atomic on one filesystem.
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(payload, f, indent=2)
+            os.chmod(tmp, 0o644)  # mkstemp creates 0600; keep the usual task-file mode
+            os.replace(tmp, p)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return True
     except Exception as exc:  # noqa: BLE001
         logger.warning("brain: could not write task file %r: %s", path, exc)

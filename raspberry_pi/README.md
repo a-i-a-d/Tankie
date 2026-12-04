@@ -211,8 +211,10 @@ switch, nobody gets the stick by just moving it: someone must press Take over.
 
 **Keep-alive and disconnect.** The bridge drops a human drive 500 ms after the
 last refresh. While the joystick is held, the browser sends the drive every
-100 ms, and the backend re-sends the held drive at least every 200 ms. A release
-sends `drive 0 0` once. The browser sends a heartbeat every 250 ms. If the
+100 ms, and the backend re-sends the held drive every 200 ms, but only while
+those drive messages keep arriving (within 300 ms). A heartbeat alone never keeps
+motion going. On release, and whenever the controls are disabled, the browser
+sends `drive 0 0` once; if the bridge is down, the backend zeroes its drive first. The browser sends a heartbeat every 250 ms. If the
 driver's socket closes, or the driver sends nothing for more than 1 s, the
 backend sends `stop` at once. Then, per `on_driver_disconnect` in `ui.yaml`:
 - `stay_human` (default): the tank stays stopped, drive stays Human, and AI stays

@@ -10,7 +10,7 @@
 
   var HEARTBEAT_MS = 250;   // server drops the driver after 1 s of silence
   var DRIVE_TICK_MS = 50;   // how often the joystick state is checked
-  var DRIVE_RESEND_MS = 100; // re-send a held stick at least this often
+  var DRIVE_RESEND_MS = 100; // re-send a held stick (server freshness window: 300 ms)
   var PAN_TILT_MS = 50;     // slider throttle (the old UI used 50 ms)
   var MESSAGE_MS = 4000;
 
@@ -169,18 +169,29 @@
 
   function sameDrive(a, b) { return a.speed === b.speed && a.steer === b.steer; }
 
-  // Every change is sent at once; a held stick is re-sent every 100 ms, well
-  // inside the bridge's 500 ms human-drive timeout. A release sends 0 0 once.
-  setInterval(function () {
-    if (!driveEnabled()) {
-      if (!sameDrive(sent, { speed: 0, steer: 0 })) {
-        // Lost the driver role or the mode: no need to tell the server, but
-        // keep our notion of "sent" honest so the next drive is not suppressed.
-        sent = { speed: 0, steer: 0 };
-      }
+  // Every change is sent at once. A held stick is re-sent every DRIVE_RESEND_MS.
+  // Keep that below the server's drive_fresh_s (0.3 s, ui/control.py): the
+  // server only keeps re-sending while these drive messages arrive.
+  // Level-triggered: after any non-zero drive, the first tick with a released
+  // stick sends the zero, even when the controls are disabled (bridge down,
+  // role lost). The server zeroes its drive before it touches the bridge, so
+  // that zero always gets through.
+  function driveTick() {
+    if (!connected) {
+      cur = { speed: 0, steer: 0 };
+      sent = { speed: 0, steer: 0 };
       return;
     }
     var now = Date.now();
+    if (!driveEnabled()) {
+      cur = { speed: 0, steer: 0 };
+      if (!sameDrive(sent, { speed: 0, steer: 0 })) {
+        send({ type: "drive", speed: 0, steer: 0 });
+        sent = { speed: 0, steer: 0 };
+        sentAt = now;
+      }
+      return;
+    }
     var changed = !sameDrive(cur, sent);
     var refresh = !changed && (cur.speed || cur.steer) && now - sentAt >= DRIVE_RESEND_MS;
     if (changed || refresh) {
@@ -188,7 +199,8 @@
       sent = { speed: cur.speed, steer: cur.steer };
       sentAt = now;
     }
-  }, DRIVE_TICK_MS);
+  }
+  setInterval(driveTick, DRIVE_TICK_MS);
 
   // ---- camera ----------------------------------------------------------------
 
@@ -244,11 +256,14 @@
   $("stop").addEventListener("click", function () {
     var wasHeld = held;
     releaseStick();
-    sent = { speed: 0, steer: 0 };
     send({ type: "stop" });
-    // The server latches STOP until the stick is back at neutral; a zero drive
-    // from a non-held stick clears it right away.
-    if (!wasHeld && driveEnabled()) send({ type: "drive", speed: 0, steer: 0 });
+    // The server latches STOP until a neutral drive arrives. A stick that was not
+    // held sends that neutral now. A held stick sends it on release (driveTick),
+    // so the user's release is never reported as a "stopped" error.
+    if (!wasHeld && driveEnabled()) {
+      send({ type: "drive", speed: 0, steer: 0 });
+      sent = { speed: 0, steer: 0 };
+    }
     showMessage("STOP sent");
   });
 
