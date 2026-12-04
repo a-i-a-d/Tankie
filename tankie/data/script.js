@@ -209,16 +209,21 @@ function resendDrive() {
 // Fail-safe (issue #148): stop the tank when the page is hidden, blurred or
 // closed, without relying on joy.js reporting the release. driveLatched stays
 // set until the stick is seen back at centre, so a stick that is still
-// deflected cannot restart driving.
+// deflected cannot restart driving. With the stick idle at centre there is
+// nothing to stop or latch, so a harmless focus change (e.g. clicking the
+// stream iframe) does not force a centre-return.
 var driveLatched = false;
 function forceStop() {
+    var stick = readJoy1();
+    var active = lastSpeed != 0 || lastSteer != 0 ||
+                 stick.speed != 0 || stick.steer != 0;
     stopDriveKeepAlive();
-    if (lastSpeed != 0 || lastSteer != 0) {
+    if (active) {
         sendCommand({ "cmd": "stop" });
     }
     lastSpeed = 0;
     lastSteer = 0;
-    driveLatched = true;
+    driveLatched = driveLatched || active;   // never clear an existing latch here
 }
 
 // Send a JSON command object over the WebSocket (guarded on readyState so
@@ -247,9 +252,22 @@ function handleJoy2Data() {
     }
 }
 
+// Current drive stick position, scaled to the drive range.
+function readJoy1() {
+    return {
+        steer: parseInt(Joy1.GetX()*254/100),
+        speed: parseInt(Joy1.GetY()*254/100)
+    };
+}
+
 function handleJoy1Data() {
-    var currentSteer = parseInt(Joy1.GetX()*254/100);
-    var currentSpeed = parseInt(Joy1.GetY()*254/100);
+    var stick = readJoy1();
+    var currentSteer = stick.steer;
+    var currentSpeed = stick.speed;
+
+    // The readouts always track the stick, also while latched.
+    joy1Speed.value = currentSpeed;
+    joy1Steer.value = currentSteer;
 
     // Issue #148 fail-safe: after forceStop() ignore the stick until it has
     // physically returned to centre, then clear the latch.
@@ -261,8 +279,6 @@ function handleJoy1Data() {
     if (currentSteer == lastSteer && currentSpeed == lastSpeed) return;
 
     console.log("Speed: ", currentSpeed, " Steer: ", currentSteer);
-    joy1Speed.value = currentSpeed;
-    joy1Steer.value = currentSteer;
 
     if (currentSpeed == 0 && currentSteer == 0 &&
         (lastSpeed != 0 || lastSteer != 0)) {

@@ -347,7 +347,27 @@ tick();                                  // centred
 sent.length = 0;
 fireAll(winListeners, 'blur', {});       // idle: nothing to stop
 check(sent.length === 0, 'fail-safe while idle sends nothing');
-tick();                                  // centred poll clears that latch
+joy1.x = 50; joy1.y = 50;                // no centre-return needed after idle blur
+tick();
+check(sent.length === 1 && sent[0] === '{"cmd":"drive","speed":127,"steer":127}',
+      'idle blur does not latch: next deflection drives: ' + JSON.stringify(sent));
+joy1.x = 0; joy1.y = 0;
+tick();
+sent.length = 0;
+// A second fail-safe event must not clear an existing latch.
+joy1.x = 50; joy1.y = 50;
+tick();                                  // driving
+fireAll(winListeners, 'blur', {});       // latched (stop sent)
+fireAll(winListeners, 'blur', {});       // lastSpeed is 0 now, stick still held
+sent.length = 0;
+tick();
+check(sent.length === 0, 'repeated blur keeps the latch: ' + JSON.stringify(sent));
+check(String(el('joy1Speed').value) === '127',
+      'speed readout tracks the stick while latched: ' + el('joy1Speed').value);
+joy1.x = 0; joy1.y = 0;
+tick();                                  // centred poll clears the latch
+check(String(el('joy1Speed').value) === '0', 'speed readout back at 0');
+sent.length = 0;
 for (const c of failSafeCases) {
   joy1.x = 50; joy1.y = 50;
   tick();                                // held: drive 127/127, timer running
@@ -399,10 +419,30 @@ sent.length = 0;
 fireKeepAlive();
 check(sent.length === 1 && sent[0] === DRIVE_127_127,
       'keep-alive re-sends after reconnect');
-// Reconnect must not bypass the latch: forceStop, then reopen while deflected.
-fireAll(winListeners, 'blur', {});
+// Fail-safe right after a reconnect, before the poll re-sent the held stick
+// (onOpen cleared lastSpeed/lastSteer): still stops and latches.
 sockB.onclose({});
 sockB.readyState = StubWebSocket.CLOSED;
+sandbox.initWebSocket();
+const sockB2 = StubWebSocket.last;
+sockB2.onopen({});
+sockB2.readyState = StubWebSocket.OPEN;
+sent.length = 0;
+fireAll(winListeners, 'blur', {});
+check(sent.length === 1 && sent[0] === '{"cmd":"stop"}',
+      'blur right after reconnect with stick held sends stop: ' + JSON.stringify(sent));
+sent.length = 0;
+tick();
+check(sent.length === 0, 'blur right after reconnect latches the held stick');
+joy1.x = 0; joy1.y = 0;
+tick();
+joy1.x = 50; joy1.y = 50;
+tick();                                  // driving again on sockB2
+const sockBPrev = sockB2;
+// Reconnect must not bypass the latch: forceStop, then reopen while deflected.
+fireAll(winListeners, 'blur', {});
+sockBPrev.onclose({});
+sockBPrev.readyState = StubWebSocket.CLOSED;
 sandbox.initWebSocket();
 const sockC = StubWebSocket.last;
 sockC.onopen({});
