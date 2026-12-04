@@ -371,8 +371,10 @@ static void wsApplyTilt(int angle) {
 }
 
 // Maximum size of a single WebSocket command message we accept (bytes).
-// Matches the serial line buffer (tankie/serialproto.h, lineBuf_[256]; the
-// NUL-terminated copy below needs WS_MSG_MAX + 1 bytes). Longer messages are
+// Equal to the serial line buffer SIZE (tankie/serialproto.h, lineBuf_[256]),
+// but not to the serial content limit: a serial line holds at most 255 bytes
+// (one byte of lineBuf_ is the NUL), while a WS message may be 256 bytes (the
+// NUL-terminated copy below is WS_MSG_MAX + 1 bytes). Longer messages are
 // REJECTED, not truncated: a cut-off command can still parse (e.g. a
 // set_wifi missing its trailing ip/gateway), so it must never be run (#158).
 // Also bounds stack use and avoids OOB writes.
