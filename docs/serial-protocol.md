@@ -151,7 +151,9 @@ traffic is not clamped.
 
 - `bridge.py` — daemon holding the control link (`/dev/ttyS0` by default):
   reader thread (NDJSON in, seq/ack tracking, link health), writer thread
-  (250 ms keep-alive re-send of the active drive command), state store
+  (250 ms keep-alive re-send of the active drive command; a `drive 0 0` is
+  sent once and clears the active drive, so the keep-alive stops — issue
+  #138), state store
   (`/var/lib/tankie/state.json`), Unix socket (`/run/tankie/bridge.sock`).
   Installed by `setup.sh` to `/usr/local/lib/tankie/bridge.py`.
 - `tankie-serial.py` — CLI: `drive --speed 50 --steer 0`, `pan 90`, `tilt 30`,
