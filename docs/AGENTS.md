@@ -35,7 +35,7 @@ copy a fact into a second file — add a link instead. Canonical homes:
 | Test suite + CI jobs | [`testing.md`](testing.md) |
 | AI usage / safety / config | [`ai-control.md`](ai-control.md) |
 | Raspberry Pi streaming / watchdog / Pi-side flashing | [`../raspberry_pi/README.md`](../raspberry_pi/README.md) |
-| AI control code (LocalAI / LocalAGI) | [`../ai-control/README.md`](../ai-control/README.md) |
+| AI control code (LocalAI `ai_control.py`) | [`../ai-control/README.md`](../ai-control/README.md) |
 | Brain tests | [`../tests/brain/README.md`](../tests/brain/README.md) |
 | Manual / hardware tests | [`../tests/manual/README.md`](../tests/manual/README.md) |
 | VLM benchmark | [`../tools/vlm-benchmark/README.md`](../tools/vlm-benchmark/README.md) |

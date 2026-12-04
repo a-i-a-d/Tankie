@@ -35,7 +35,7 @@
     { "id": "testing", "path": "testing.md", "kind": "topic", "title": "Testing", "description": "The test suite + CI jobs." },
     { "id": "ai-control", "path": "ai-control.md", "kind": "topic", "title": "AI control", "description": "AI usage, safety & state feedback, configuration." },
     { "id": "sub-raspberry_pi", "path": "../raspberry_pi/README.md", "kind": "subreadme", "title": "Raspberry Pi", "description": "Video streaming, WiFi watchdog, Pi-side flashing." },
-    { "id": "sub-ai-control", "path": "../ai-control/README.md", "kind": "subreadme", "title": "AI control code", "description": "LocalAI / LocalAGI integration code." },
+    { "id": "sub-ai-control", "path": "../ai-control/README.md", "kind": "subreadme", "title": "AI control code", "description": "LocalAI ai_control.py integration code." },
     { "id": "sub-brain-tests", "path": "../tests/brain/README.md", "kind": "subreadme", "title": "Brain tests", "description": "Offline AI brain test suite." },
     { "id": "sub-manual-tests", "path": "../tests/manual/README.md", "kind": "subreadme", "title": "Manual / hardware tests", "description": "Hardware-only acceptance tests." },
     { "id": "sub-vlm-benchmark", "path": "../tools/vlm-benchmark/README.md", "kind": "subreadme", "title": "VLM benchmark", "description": "Vision-language model benchmark tool." }

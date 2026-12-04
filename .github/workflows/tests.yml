@@ -1,6 +1,6 @@
 # CI for the Tankie ESP8266 firmware (issue #5).
 #
-# 10 jobs, all on push/PR:
+# 9 jobs, all on push/PR:
 #
 #   unit-tests     - host-side unit tests (g++, no ESP toolchain): compiles
 #                    the pure firmware modules against tests/shims/Arduino.h
@@ -12,17 +12,13 @@
 #                    behaviour (issue #32, #51). This is the only automated
 #                    guard for script.js, so it runs in CI (issue #51, A5).
 #
-#   go-checks      - the Go module guards (issue #19): gofmt -l + go vet +
-#                    go build + go test on ai-control/tankieControl, the only
-#                    real Go module (ai-control/functions/ has no go.mod).
-#
 #   python-checks  - the Python guards (issue #19): py_compile the LocalAI
 #                    client + a pip install -r requirements.txt smoke.
 #   brain-tests    - the brain package guard (issue #75, T4): pip install
 #                    the brain requirements + compileall the package +
 #                    pytest tests/brain/ --strict-markers (fully offline —
 #                    no tank/Pi/LocalAI). Separate from python-checks so the
-#                    legacy client guard stays independent (issue #75).
+#                    ai_control.py guard stays independent (issue #75).
 #
 #   bridge-safety  - the serial-bridge safety-net guard (issue #98):
 #                    py_compile bridge.py + the offline bridge harnesses
@@ -39,6 +35,8 @@
 #                    -DELEGANTOTA_USE_ASYNC_WEBSERVER=1) — firmware AND the
 #                    LittleFS data partition — exactly the build the tank Pi
 #                    runs (PR #25, #29).
+#   pi-install-check - the static Pi install guard (issue #53) + the wlan0
+#                    watchdog harness (issue #68).
 #   platformio-build - builds with PlatformIO (platformio.ini)
 name: tests
 
@@ -67,32 +65,6 @@ jobs:
           node-version: 20
       - name: Run the web-UI JSON-protocol harness (issue #32, #51)
         run: node tests/web_ui_harness.js
-
-  go-checks:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Go (pinned to the go.mod requirement)
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-      - name: gofmt (fail on unformatted)
-        # ai-control/functions/ is NOT a Go module (no go.mod, no package
-        # clause - it's a LocalAGI function plugin), so the guard must run
-        # inside the real module: ai-control/tankieControl. `go build ./...`
-        # from the repo root fails with "cannot find main module."
-        working-directory: ai-control/tankieControl
-        run: |
-          out=$(gofmt -l .)
-          test -z "$out" || { echo "gofmt reported:"; echo "$out"; exit 1; }
-      - name: go vet + go build
-        working-directory: ai-control/tankieControl
-        run: |
-          go vet ./...
-          go build ./...
-      - name: go test
-        working-directory: ai-control/tankieControl
-        run: go test ./...
 
   python-checks:
     runs-on: ubuntu-latest

@@ -129,7 +129,7 @@ dropped with a log line only (the WS path has no error replies).
 `steer > 0` = turn **RIGHT**, `steer < 0` = turn **LEFT** (the inner wheel is
 the one on the turn's center side). This is the single convention used across
 the whole stack — the firmware (`tankie/wheels.cpp`), the reflex brain
-(`raspberry_pi/brain/reflex.py`), the Go proxy, `ai_control.py` and the web-UI
+(`raspberry_pi/brain/reflex.py`), `ai_control.py` and the web-UI
 joystick — and matches the intuitive / VLM-output convention.
 
 ## Pan/tilt improvements (additive — protocol version stays 1)
@@ -142,10 +142,12 @@ joystick — and matches the intuitive / VLM-output convention.
   completion; `stop` (or an explicit pan/tilt) cancels it.
 
 The **autonomous drive profile** is enforced in the bridge
-(`raspberry_pi/conf/serial_bridge.yaml` → `auto_profile`): AI-issued `drive`
-commands are clamped to `max_speed`/`max_steer` before they reach the ESP, and
-the 250 ms keep-alive re-sends the clamped values. Manual (CLI / Web UI)
-traffic is not clamped.
+(`raspberry_pi/conf/serial_bridge.yaml` → `auto_profile`): every `drive` that
+arrives on the bridge socket (brain, `ai_control.py`, `tankie-serial.py` in
+socket mode, manual-test bridge layer) is clamped to `max_speed`/`max_steer`
+before it reaches the ESP, and the 250 ms keep-alive re-sends the clamped
+values. The web UI (direct ESP WebSocket) and `tankie-serial.py --raw` bypass
+the bridge and are not clamped.
 
 ## Pi-side bridge (`raspberry_pi/serial_bridge/`)
 

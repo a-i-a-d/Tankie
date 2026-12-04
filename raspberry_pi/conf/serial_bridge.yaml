@@ -79,18 +79,20 @@ stream_path: /cam/
 # ---------------------------------------------------------------------------
 # Autonomous drive profile (issue #31)
 #
-# Speed/steer limits enforced in the bridge for AI-driven motion. The ESP
-# cannot distinguish AI from manual traffic (both arrive as `drive`), so the
-# bridge is the enforcement layer. Manual (CLI / Web UI) traffic is NOT
-# clamped — only the AI path (via ai_control.py) is.
+# Speed/steer limits enforced in the bridge. The ESP cannot distinguish AI
+# from manual traffic (both arrive as `drive`), so the bridge is the
+# enforcement layer. Every `drive` that arrives on the bridge socket is
+# clamped: the brain, ai_control.py, tankie-serial.py (socket mode) and the
+# manual-test bridge layer. The web UI (direct ESP WebSocket) and
+# tankie-serial.py --raw bypass the bridge and are not clamped.
 #
 # The 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees
-# an over-limit value from the AI path.
+# an over-limit value from a socket client.
 #
-# Set enabled: false to disable clamping (all traffic passes through at
-# full ±255).
+# Set enabled: false to disable clamping (bridge-socket drive traffic passes
+# through at full ±255).
 # ---------------------------------------------------------------------------
 auto_profile:
   enabled: true
-  max_speed: 40      # AI speed limit (manual stays ±255)
-  max_steer: 255     # AI steer limit (full range; manual stays ±255)
+  max_speed: 40      # speed limit for drive via the bridge socket (web UI not clamped)
+  max_steer: 255     # steer limit for drive via the bridge socket (full range)

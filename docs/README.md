@@ -29,7 +29,7 @@ pages above link to them rather than duplicating them.
 | Area | README |
 |---|---|
 | Raspberry Pi (video streaming, watchdog, Pi-side flashing) | [raspberry_pi/README.md](../raspberry_pi/README.md) |
-| AI control code (LocalAI / LocalAGI) | [ai-control/README.md](../ai-control/README.md) |
+| AI control code (LocalAI `ai_control.py`) | [ai-control/README.md](../ai-control/README.md) |
 | Brain test suite | [tests/brain/README.md](../tests/brain/README.md) |
 | Manual / hardware-only tests | [tests/manual/README.md](../tests/manual/README.md) |
 | VLM benchmark tool | [tools/vlm-benchmark/README.md](../tools/vlm-benchmark/README.md) |

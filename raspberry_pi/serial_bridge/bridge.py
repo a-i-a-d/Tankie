@@ -100,9 +100,10 @@ DEFAULTS = {
     "stream_port": 8889,
     "stream_path": "/cam/",
 
-    # Autonomous drive profile (issue #31): clamp AI-issued drive commands.
-    # The ESP cannot tell AI from manual traffic, so the bridge enforces
-    # the limit. Manual (CLI / Web UI) traffic is NOT clamped.
+    # Autonomous drive profile (issue #31): clamp every `drive` that arrives
+    # on the bridge socket. The ESP cannot tell AI from manual traffic, so
+    # the bridge enforces the limit. The web UI (direct ESP WebSocket) and
+    # tankie-serial.py --raw bypass the bridge and are not clamped.
     "auto_profile": {
         "enabled": True,
         "max_speed": 40,
@@ -319,11 +320,13 @@ class Bridge:
     # -- autonomous drive profile (issue #31) --------------------------------
     #
     # The ESP8266 cannot distinguish AI-issued `drive` from manual `drive`.
-    # The bridge is therefore the enforcement layer for the AI speed/steer
-    # limit. Manual traffic (CLI / Web UI) is NOT clamped — only the AI path
-    # (ai_control.py) goes through this. The 250 ms keep-alive re-sends the
-    # CLAMPED values, so the ESP never sees an over-limit value from the AI
-    # path.
+    # The bridge is therefore the enforcement layer for the speed/steer
+    # limit: _dispatch clamps every `drive` that arrives on the bridge socket
+    # (brain, ai_control.py, tankie-serial.py in socket mode, manual-test
+    # bridge layer). The web UI (direct ESP WebSocket) and tankie-serial.py
+    # --raw (direct serial port) bypass the bridge and are not clamped. The
+    # 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees an
+    # over-limit value from a socket client.
     def _clamp_drive(self, speed, steer):
         """Clamp speed/steer to the auto profile. Returns (speed, steer, clamped)."""
         prof = self.cfg.get("auto_profile") or {}
