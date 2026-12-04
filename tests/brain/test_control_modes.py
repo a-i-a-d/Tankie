@@ -728,3 +728,124 @@ def test_cli_state_json_includes_modes(tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["modes"]["paused"] is True
     assert data["config"]["human_mode_task"] == "cancel"
+
+
+# ===========================================================================
+# follow-up (#195): a readable human after an unreachable gap is still a
+# switch to human; an outage alone never cancels; the task poller cannot
+# restore a task that clear_task has just removed.
+# ===========================================================================
+def _go_ai_then_unreachable(bridge, brain):
+    """Drive ai with a task and a pending action, then one failed read."""
+    brain.set_task("find the ball")
+    brain._pending.set(DRIVE_40)
+    brain._modes.refresh()                   # readable ai
+    bridge.raise_on_state = OSError("bridge restarting")
+    brain._modes.refresh()                   # unreadable: paused, not a switch
+
+
+def test_ai_unreachable_then_human_cancels_the_task(tmp_path):
+    bridge = FakeStateBridge(state_reply("ai"))
+    brain = _brain(tmp_path, bridge, human_mode_task="cancel")
+    _go_ai_then_unreachable(bridge, brain)
+    bridge.raise_on_state = None
+    bridge.state = state_reply("human")      # the restarted bridge: human/human
+    brain._modes.refresh()
+    assert brain.task_queue.current() is None
+    assert read_task_file(brain._cfg.task_file) is None
+    assert not brain._pending.has()
+
+
+def test_ai_unreachable_then_human_keeps_the_task_with_pause(tmp_path):
+    bridge = FakeStateBridge(state_reply("ai"))
+    brain = _brain(tmp_path, bridge, human_mode_task="pause")
+    _go_ai_then_unreachable(bridge, brain)
+    bridge.raise_on_state = None
+    bridge.state = state_reply("human")
+    brain._modes.refresh()
+    assert brain.task_queue.current() == "find the ball"
+    assert read_task_file(brain._cfg.task_file) == "find the ball"
+    assert not brain._pending.has()
+
+
+def test_ai_unreachable_then_ai_does_not_cancel_the_task(tmp_path):
+    """The deliberate case: a bridge outage pauses but keeps the task."""
+    bridge = FakeStateBridge(state_reply("ai"))
+    brain = _brain(tmp_path, bridge, human_mode_task="cancel")
+    _go_ai_then_unreachable(bridge, brain)
+    bridge.raise_on_state = None
+    bridge.state = state_reply("ai")
+    brain._modes.refresh()
+    assert brain.task_queue.current() == "find the ball"
+    assert read_task_file(brain._cfg.task_file) == "find the ball"
+
+
+def test_startup_unreachable_then_human_does_not_fire_human():
+    """No ai session before: an unreadable gap then human is not a switch."""
+    events = []
+    bridge = FakeStateBridge()
+    bridge.raise_on_state = OSError("no socket yet")
+    mon = _monitor(bridge, on_change=lambda k, s: events.append(k))
+    mon.refresh()
+    bridge.raise_on_state = None
+    bridge.state = state_reply("human")
+    mon.refresh()
+    assert "human" not in events
+    assert events == []
+
+
+def test_repeated_human_readings_fire_human_once():
+    events = []
+    clock = Clock()
+    bridge = FakeStateBridge(state_reply("ai"))
+    mon = _monitor(bridge, clock=clock, on_change=lambda k, s: events.append(k))
+    mon.refresh()                            # ai
+    bridge.raise_on_state = OSError("gap")
+    mon.refresh()                            # paused (unreadable)
+    bridge.raise_on_state = None
+    bridge.state = state_reply("human")
+    mon.refresh()                            # the switch, seen after the gap
+    mon.refresh()                            # still human
+    clock.t += 1
+    mon.current()                            # still human, cache expired
+    assert events == ["resumed", "paused", "human"]
+
+
+def test_task_poller_cannot_restore_a_task_cleared_during_its_read(tmp_path, monkeypatch):
+    """Race (#195 follow-up): the poller read the old task from the file, then a
+    mode switch clears the task. The poller must not put the old task back.
+
+    The poller is paused right after its file read (inside the json.load it
+    makes); clear_task runs meanwhile. With the task lock, clear_task waits for
+    the poller, then the poller sees the cleared file. Without it, clear_task
+    runs inside the poller's read and the old task comes back.
+    """
+    import threading
+    import brain.brain as brain_mod
+
+    bridge = FakeStateBridge(state_reply("ai"))
+    brain = _brain(tmp_path, bridge, human_mode_task="cancel")
+    brain.set_task("find the ball")
+
+    real_load = brain_mod.json.load
+    reached, gate = threading.Event(), threading.Event()
+
+    def paused_load(f):
+        data = real_load(f)                  # the poller has read the old task
+        reached.set()
+        gate.wait(2.0)                       # ... and is paused here
+        return data
+
+    monkeypatch.setattr(brain_mod.json, "load", paused_load)
+    poller = threading.Thread(target=brain._poll_task_file_once)
+    poller.start()
+    assert reached.wait(2.0)
+    clearer = threading.Thread(target=brain.clear_task)
+    clearer.start()
+    clearer.join(0.3)                        # without the fix it finishes here
+    gate.set()
+    poller.join(2.0)
+    clearer.join(2.0)
+    monkeypatch.setattr(brain_mod.json, "load", real_load)
+    assert brain.task_queue.current() is None
+    assert read_task_file(brain._cfg.task_file) is None

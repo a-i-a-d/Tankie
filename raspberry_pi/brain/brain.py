@@ -219,6 +219,10 @@ class Brain:
         )
 
         self._lock = threading.Lock()
+        # Guards the task (queue + task file) against the poller's read-and-set
+        # racing set_task/clear_task (issue #195 follow-up): without it a poller
+        # that read the old task before a clear could put it back.
+        self._task_lock = threading.Lock()
         self._started = False
         self._started_order: List[Any] = []
         self._stop_event = threading.Event()
@@ -441,17 +445,19 @@ class Brain:
     def set_task(self, task: str) -> None:
         """Set the current task (in-memory **and** task file, Q5)."""
         task = str(task)
-        self._task_queue.set(task)
-        self._last_written_task = task
-        if self._cfg.task_file:
-            write_task_file(self._cfg.task_file, task)
+        with self._task_lock:
+            self._task_queue.set(task)
+            self._last_written_task = task
+            if self._cfg.task_file:
+                write_task_file(self._cfg.task_file, task)
 
     def clear_task(self) -> None:
         """Clear the current task (in-memory **and** task file, Q5)."""
-        self._task_queue.clear()
-        self._last_written_task = None
-        if self._cfg.task_file:
-            write_task_file(self._cfg.task_file, None)
+        with self._task_lock:
+            self._task_queue.clear()
+            self._last_written_task = None
+            if self._cfg.task_file:
+                write_task_file(self._cfg.task_file, None)
 
     @property
     def task_queue(self) -> TaskQueue:
@@ -479,10 +485,15 @@ class Brain:
     def _task_poll_loop(self) -> None:
         while not self._poller_stop.is_set():
             try:
-                self._sync_task_file()
+                self._poll_task_file_once()
             except Exception as exc:  # noqa: BLE001
                 logger.debug("brain: task poll tick failed: %s", exc)
             self._poller_stop.wait(_TASK_POLL_S)
+
+    def _poll_task_file_once(self) -> None:
+        """One poller tick: read the task file and sync it, under the task lock."""
+        with self._task_lock:
+            self._sync_task_file()
 
     def _sync_task_file(self) -> None:
         """Bridge the task file into the in-memory TaskQueue (one tiny read).

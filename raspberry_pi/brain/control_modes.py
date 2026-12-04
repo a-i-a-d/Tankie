@@ -15,12 +15,13 @@ and gates its own behaviour on it:
   the camera. The current pan/tilt comes from the bridge's ``last_state``.
 
 Transitions (reported to ``on_change`` by :class:`ControlModeMonitor`):
-  * ``"human"``   — drive went from ``ai`` to ``human`` (explicit switch);
+  * ``"human"``   — a readable ``human`` reading after an ``ai`` session (the
+    switch counts even if the brain was paused, unreadable, in between);
   * ``"paused"``  — the brain stopped being allowed to drive for another reason
     (bridge unreachable, unreadable reply);
   * ``"resumed"`` — the brain may drive again.
 
-``epoch`` counts those effective-state changes. The deliberation loop uses it to
+``epoch`` counts those reported transitions (each one bumps it). The deliberation loop uses it to
 discard a VLM answer that was requested in an earlier ``ai`` session.
 
 No I/O in the pure parts (:func:`parse_control_state`, :class:`ControlSnapshot`).
@@ -210,8 +211,13 @@ class ControlModeMonitor:
         kind: Optional[str] = None
         with self._lock:
             new_ai = new.drive_ai
+            # "human" = a readable human reading whose last *readable* drive
+            # mode was ai. It also counts when the brain was paused (unreadable)
+            # in between, e.g. a bridge restart. Once it fires, _last_drive is
+            # "human", so repeated human readings do not fire again. A human
+            # reading with no earlier ai session (startup) does not fire.
             explicit_human = new.drive_human and self._last_drive == "ai"
-            if new_ai != self._effective_ai:
+            if new_ai != self._effective_ai or explicit_human:
                 self._epoch += 1
                 if new_ai:
                     kind = "resumed"
