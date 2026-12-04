@@ -14,7 +14,7 @@
 
 // Protocol version. Bump on any breaking change to the NDJSON protocol.
 // The Pi bridge verifies this during the hello handshake.
-#define SERIAL_PROTO_VERSION 1
+#define SERIAL_PROTO_VERSION 2
 
 // Firmware version string, reported in the hello handshake.
 #define TANKIE_FW_VERSION "v0.1-serial"

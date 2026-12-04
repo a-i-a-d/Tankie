@@ -19,10 +19,6 @@
 
 #include <Arduino.h>
 #include <ESPAsyncTCP.h>
-// The real ESPAsyncWebServer.h includes AsyncWebSocket.h (line 468)
-// and FS.h (line 27); the WS types must be complete before
-// AsyncWebServer::addHandler/AsyncWebSocket reference them.
-#include <AsyncWebSocket.h>
 #include <FS.h>
 
 enum { HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_PATCH };
@@ -98,7 +94,6 @@ class AsyncWebServer {
   }
   void onNotFound(void (*fn)(AsyncWebServerRequest*)) { (void)fn; }
   void onRequestBody(void (*fn)(AsyncWebServerRequest*, uint8_t*, size_t)) { (void)fn; }
-  void addHandler(AsyncWebSocket* ws) { (void)ws; }
   void begin() { if (port_ == 80) host_server80_begun = true; }
  private:
   uint16_t port_;

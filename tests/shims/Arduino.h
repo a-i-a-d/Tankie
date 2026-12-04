@@ -151,8 +151,8 @@ class String {
  private:
   std::string s_;
 };
-// Free operator+ for (const char* + String): the battery broadcast builds
-// String("{\n\"battery\":") + String(vin) + String("\n}").
+// Free operator+ for (const char* + String), so C-string + String expressions
+// compile on the host like they do with the Arduino core.
 inline String operator+(const char* a, const String& b) {
   return String((std::string(a ? a : "") + b.c_str()).c_str());
 }

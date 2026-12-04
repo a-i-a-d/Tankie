@@ -1,7 +1,7 @@
 // Network state snapshot — issue #46.
 //
 // The ESP8266 publishes its current WiFi mode and IP address in every
-// state broadcast (serial NDJSON link + WebSocket fallback) so a client
+// state broadcast (serial NDJSON link) so a client
 // can determine the IP and mode without needing to see the boot console
 // message.
 //
@@ -11,7 +11,7 @@
 //   ssid  - the connected SSID (empty in AP mode)
 //
 // The WiFiManager class sets these on connect / portal start.
-// serialproto.cpp and tankie.ino read them in their state broadcasts.
+// serialproto.cpp reads them in its state broadcast.
 
 #ifndef _TANKIE_NETSTATE_H_
 #define _TANKIE_NETSTATE_H_

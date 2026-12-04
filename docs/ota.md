@@ -4,7 +4,9 @@
 
 The firmware makes use of [ElegantOTA](https://github.com/ayushsharma82/ElegantOTA),
 which allows updating firmware and LittleFS data via the browser over WiFi.
-This can be used after installing the firmware once via USB.
+This can be used after installing the firmware once via USB. The ESP serves
+no control UI any more (#200); the OTA page is its only web page besides the
+pointer page at `/` and the Wi-Fi portal on port 8080.
 
 ## Firmware
 
@@ -18,12 +20,14 @@ Arduino IDE:
 ### Upload via ElegantOTA
 In the Arduino IDE, select **Sketch → Export Compiled Binary**. The exported
 `.bin` file will end up in the `tankie/build` folder. Upload it
-through the ElegantOTA web UI available at `http://<ip_of_tankie>/update`.
+through the ElegantOTA page available at `http://<ip_of_tankie>/update`.
 
 ## Data (LittleFS)
 
 Additional to the firmware, files from the [data folder](../tankie/data/) have
-to be uploaded as a LittleFS filesystem.
+to be uploaded as a LittleFS filesystem. The folder holds only the static
+pointer page (`index.html`, served at `/`) and the Wi-Fi portal form
+(`wifimanager.html`, port 8080).
 
 ### Upload via USB
 - Install the [LittleFS uploader plugin for Arduino 2.2.1 and higher](https://github.com/earlephilhower/arduino-littlefs-upload)

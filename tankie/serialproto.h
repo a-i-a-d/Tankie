@@ -13,9 +13,6 @@
 //   {"cmd":"center"}                       (issue #31)
 //   {"cmd":"sweep","axis":"pan","from":0,"to":180,"steps":20}  (issue #31)
 //   {"cmd":"stop"}
-//   {"cmd":"set_stream","ip":"192.168.1.42","port":8889,"path":"/cam/"}
-//        (issue #51: the Pi pushes its own stream endpoint; the ESP stores
-//         it and adds stream_url to every state broadcast)
 //   {"cmd":"set_wifi","ssid":"tankie-lan","pass":"hunter2","ip":"192.168.178.126","gateway":"192.168.178.1"}
 //        (issue #56: store the WiFi config in the EEPROM sector and reboot
 //         to apply; "reset":true wipes the stored config)
@@ -26,7 +23,7 @@
 //   {"cmd":"pan","angle":90,"id":7}; the ESP echoes it in that command's reply
 //
 // ESP → Pi (responses), one object per line:
-//   {"type":"hello","proto":1,"fw":"v0.1-serial"}
+//   {"type":"hello","proto":2,"fw":"v0.1-serial"}
 //   {"type":"ack","seq":1}
 //   {"type":"error","seq":2,"code":"range","field":"speed"}
 //   {"type":"ack","seq":3,"id":7}     (issue #137: a command that carried an
@@ -35,9 +32,7 @@
 //   {"type":"watchdog"}
 //   {"type":"sweep","axis":"pan","done":true}    (issue #31, on completion)
 //   {"type":"state","seq":1,"battery":7.42,"speed":50,"steer":0,"pan":90,"tilt":90,
-//    "net_mode":"sta"|"ap","net_ip":"192.168.x.y",
-//    "stream_url":"http://192.168.1.42:8889/cam/"}   (issue #46, #51)
-//    (stream_url is present only once the Pi has sent set_stream)
+//    "net_mode":"sta"|"ap","net_ip":"192.168.x.y"}   (issue #46)
 //
 // Non-JSON lines (e.g. Serial.println debug output) are ignored, so the
 // protocol coexists safely with console logging (issue #29, T7).
@@ -51,7 +46,6 @@
 #include "Arduino.h"
 #include "config_serial.h"
 #include "tankdrive.h"
-#include "streaminfo.h"
 
 class Servo;  // full definition in <Servo.h> (esp8266 core) or tests/shims
 
@@ -77,13 +71,11 @@ public:
   int           pan()   const { return pan_; }
   int           tilt()  const { return tilt_; }
   bool          sweepActive() const { return sweepActive_; }
-  // The stream URL the Pi pushed via set_stream (issue #51); empty until set.
-  String        streamUrl() const { return streamInfo.url; }
   // True while a set_wifi save/reset is pending a reboot (issue #56).
   bool          rebootPending() const { return rebootPending_; }
 
   // Issue #153: optional hook run before (and again right before the restart
-  // of) a pending reboot, so the sketch can stop the motors and block WS drive.
+  // of) a pending reboot, so the sketch can stop the motors.
   void setPreRebootHook(void (*hook)()) { preRebootHook_ = hook; }
 
   // Test hook: inject a command line directly (bypasses Serial).
@@ -91,10 +83,7 @@ public:
 
   // Locate a top-level key in a flat, single-line JSON object, skipping
   // over quoted string values so a key name appearing *inside* a string
-  // value is never mistaken for the field (issue #110). Public so the
-  // WebSocket fallback handler in tankie.ino (the same protocol, same
-  // defect) can share the exact same string-aware key match instead of
-  // duplicating a second strstr-based extractor.
+  // value is never mistaken for the field (issue #110).
   static const char* findTopLevelKey(const char* json, const char* key);
 
   // Result of reading an integer field (issue #159):
@@ -179,7 +168,6 @@ private:
   void handleCenter();
   void handleSweep(int axis, int from, int to, int steps);
   void handleStop();
-  void handleSetStream(const char* line);   // issue #51
   void handleSetWifi(const char* line);     // issue #56
   void handleGetWifi();                     // issue #56
   void handleReboot();                      // issue #56

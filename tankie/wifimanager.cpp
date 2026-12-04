@@ -109,7 +109,7 @@ bool WiFiManager::connectSTA(unsigned long timeoutMs) {
   Serial.println(staIp);
 
   // Issue #46: publish the network state so clients can read it from the
-  // state broadcast (serial + websocket) without needing the boot console.
+  // state broadcast (serial link) without needing the boot console.
   netState.mode  = "sta";
   netState.ip    = staIp.toString();
   netState.ssid  = _ssid;
@@ -147,7 +147,7 @@ void WiFiManager::startPortal() {
   Serial.println("[WiFiManager] open the browser at http://192.168.4.1:8080 to configure WiFi");
 
   // Issue #46: publish the AP state so clients can read it from the state
-  // broadcast (serial + websocket) without needing the boot console.
+  // broadcast (serial link) without needing the boot console.
   netState.mode  = "ap";
   netState.ip    = myIP.toString();
   netState.ssid  = "";

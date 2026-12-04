@@ -15,7 +15,6 @@
 
 #include "serialproto.h"
 #include "netstate.h"
-#include "streaminfo.h"
 #include "wificfg.h"        // issue #56: WiFi config codec (EEPROM sector)
 #include <ESP8266WiFi.h>    // issue #56: ESP.restart() (no-op in the host shim)
 
@@ -94,7 +93,7 @@ void SerialProto::loop() {
   // unit tests stay safe.
   if (rebootPending_) {
     // Issue #153: stop the motors before the delay (loop() does not run
-    // during it, but SDK callbacks such as WebSocket frames do). setSpeed /
+    // during it, but SDK callbacks such as Wi-Fi events do). setSpeed /
     // setSteer drive the H-bridge immediately.
     haltForReboot();
     delay(SERIAL_WIFI_REBOOT_DELAY_MS);
@@ -256,8 +255,6 @@ void SerialProto::dispatchLine(const char* line, size_t len) {
     }
   } else if (strcmp(cmd, "stop") == 0) {
     handleStop();
-  } else if (strcmp(cmd, "set_stream") == 0) {
-    handleSetStream(line);
   } else if (strcmp(cmd, "set_wifi") == 0) {
     handleSetWifi(line);
   } else if (strcmp(cmd, "get_wifi") == 0) {
@@ -265,7 +262,8 @@ void SerialProto::dispatchLine(const char* line, size_t len) {
   } else if (strcmp(cmd, "reboot") == 0) {
     handleReboot();
   }
-  // Unknown cmd -> silently ignore (non-JSON / foreign lines coexist).
+  // Unknown cmd (including the removed set_stream, proto 2) -> silently
+  // ignore, no ack and no error (non-JSON / foreign lines coexist).
 }
 
 void SerialProto::handleDrive(int speed, int steer) {
@@ -386,12 +384,10 @@ void SerialProto::handleStop() {
 }
 
 // ---------------------------------------------------------------------------
-// set_stream (issue #51) — the Pi pushes its own stream endpoint
+// IPv4 check (issue #56 set_wifi). Validate an IPv4 dotted-quad (the only host
+// form we accept). Restricting the ip to digits + dots keeps it JSON-safe.
 // ---------------------------------------------------------------------------
 
-// Validate an IPv4 dotted-quad (the only host form we accept). Restricting
-// the ip to digits + dots guarantees the assembled URL contains no
-// JSON-breaking characters (it is embedded verbatim in the state line).
 static bool validIpv4(const char* ip) {
   if (!ip) return false;
   int octets = 0;
@@ -416,55 +412,6 @@ static bool validIpv4(const char* ip) {
       return false;                  // any other character (space, quote, ...)
     }
   }
-}
-
-// The stream path must start with '/' and contain only safe, printable,
-// non-JSON-breaking characters (it is embedded verbatim in the state line).
-static bool validStreamPath(const char* path) {
-  if (!path || path[0] != '/') return false;
-  size_t n = strlen(path);
-  if (n > 96) return false;
-  for (size_t i = 0; i < n; i++) {
-    char c = path[i];
-    if (c < 0x21 || c > 0x7e) return false;   // printable ASCII only
-    if (c == '"' || c == '\\' || c == '{' || c == '}' || c == ',') return false;
-  }
-  return true;
-}
-
-void SerialProto::handleSetStream(const char* line) {
-  char ip[32] = "";
-  char path[48] = "";
-  int port = 0;
-  bool hasIp = jsonGetString(line, "ip", ip, sizeof(ip));
-  JsonIntStatus portSt = jsonIntField(line, "port", &port);
-  bool hasPort = (portSt != JSON_INT_ABSENT);
-  bool hasPath = jsonGetString(line, "path", path, sizeof(path));
-
-  if (!hasIp || !hasPort || !hasPath) {
-    emitError("missing", "ip");
-    return;
-  }
-  if (!validIpv4(ip)) {
-    emitError("range", "ip");
-    return;
-  }
-  if (portSt == JSON_INT_INVALID || port < 1 || port > 65535) {
-    emitError("range", "port");
-    return;
-  }
-  if (!validStreamPath(path)) {
-    emitError("range", "path");
-    return;
-  }
-
-  char url[160];
-  snprintf(url, sizeof(url), "http://%s:%d%s", ip, port, path);
-
-  streamInfo.url = url;
-  seq_++;
-  emitAck();
-  emitState();   // state changed -> broadcast immediately (now with stream_url)
 }
 
 // ---------------------------------------------------------------------------
@@ -676,27 +623,12 @@ void SerialProto::emitState() {
   if (netState.mode.length() > 0) mode = netState.mode.c_str();
   if (netState.ip.length() > 0)   ip   = netState.ip.c_str();
 
-  // Issue #51: append the stream URL the Pi pushed via set_stream (if any).
-  // The field is omitted until the Pi has provided one, so the line shape
-  // is unchanged for firmware/bridge pairs that do not use it.
-  // (buf is 256: a realistic stream_url like "http://192.168.178.134:8889/cam/"
-  //  makes the full line 171 bytes — 160 would truncate it into invalid JSON.)
   char buf[256];
-  if (streamInfo.url.length() > 0) {
-    snprintf(buf, sizeof(buf),
-             "{\"type\":\"state\",\"seq\":%lu,\"battery\":%.2f,"
-             "\"speed\":%d,\"steer\":%d,\"pan\":%d,\"tilt\":%d,"
-             "\"net_mode\":\"%s\",\"net_ip\":\"%s\","
-             "\"stream_url\":\"%s\"}",
-             seq_, battery, speed_, steer_, pan_, tilt_, mode, ip,
-             streamInfo.url.c_str());
-  } else {
-    snprintf(buf, sizeof(buf),
-             "{\"type\":\"state\",\"seq\":%lu,\"battery\":%.2f,"
-             "\"speed\":%d,\"steer\":%d,\"pan\":%d,\"tilt\":%d,"
-             "\"net_mode\":\"%s\",\"net_ip\":\"%s\"}",
-             seq_, battery, speed_, steer_, pan_, tilt_, mode, ip);
-  }
+  snprintf(buf, sizeof(buf),
+           "{\"type\":\"state\",\"seq\":%lu,\"battery\":%.2f,"
+           "\"speed\":%d,\"steer\":%d,\"pan\":%d,\"tilt\":%d,"
+           "\"net_mode\":\"%s\",\"net_ip\":\"%s\"}",
+           seq_, battery, speed_, steer_, pan_, tilt_, mode, ip);
   emit(buf);
 }
 
@@ -816,10 +748,8 @@ static const char* jsonValueStart(const char* keyPtr, size_t klen) {
   return p;
 }
 
-// Public wrapper (declared in serialproto.h): exposes the top-level key
-// locator to the WebSocket fallback handler in tankie.ino so both control
-// paths (serial NDJSON + /ws) share the exact same string-aware key match
-// (issue #110).
+// Public wrapper (declared in serialproto.h) for the key locator, so the
+// host tests can exercise it directly (issue #110).
 const char* SerialProto::findTopLevelKey(const char* json, const char* key) {
   return jsonFindKey(json, key);
 }

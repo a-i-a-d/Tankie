@@ -35,21 +35,14 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   (missing/empty ssid, oversized ssid/pass, bad ip/gateway) is rejected with
   no save, a full-cap (64-char ssid+pass) line is not truncated (`lineBuf_`
   128→256), and `get_wifi` returns ssid/mode/ip (no password).
-- `tests/test_ws_fallback.cpp` — the WebSocket fallback handler
-  (`handleWebSocketMessage()` in [tankie/tankie.ino](../tankie/tankie.ino))
-  compiled against the network shims in [tests/shims/](../tests/shims/):
-  valid drive/pan/tilt/stop move the motors/servos, out-of-range /
-  missing-field / non-JSON / unknown-cmd messages are rejected (no motor or
-  servo change), binary + fragmented frames are ignored, and the
-  out-of-bounds `data[len] = 0` write is gone (a canary byte at `data[len]`
-  is left untouched) (issue #34).
+- `tests/test_serialproto.cpp` also covers `hello` proto 2 and the
+  `set_stream` removal (a `set_stream` line takes the unknown-command path:
+  no ack, no error, no `stream_url` in `state`) (issue #200).
+- `tests/test_reboot_guard.cpp` — the motors are stopped before the reboot
+  delay and before the restart (serial `reboot` and the config portal).
 
-## Protocol-contract harnesses (web UI / AI / bridge)
+## Protocol-contract harnesses (AI / bridge)
 
-- `tests/web_ui_harness.js` — the web UI (`tankie/data/script.js`) in a Node
-  VM sandbox: every outgoing websocket message is valid JSON and exactly the
-  protocol-contract shapes (drive / pan / tilt / stop), and the incoming
-  state/ack/error/watchdog/hello broadcasts are handled (issue #32).
 - `tests/ai_control_json_harness.py` — the LocalAI client
   (`ai-control/LocalAI/ai_control.py`) with stubbed deps: every outgoing
   message is a contract JSON object (drive / pan / tilt / pan-rel / tilt-rel /
@@ -64,7 +57,7 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   wire, and the pan-rel / tilt-rel / center / sweep commands dispatch the
   correct NDJSON line with validation (issue #31, #192).
 - `tests/bridge_stream_rearm_harness.py` — the Pi bridge daemon's stream
-  re-arm (issue #57) with stubbed serial/yaml: `_extract_json` recovers a
+  re-arm (issue #57; to be removed with the bridge part of #200) with stubbed serial/yaml: `_extract_json` recovers a
   JSON object from a clean line, a garbage-prefixed line (the ESP boot-noise +
   `hello` that share one serial line), a no-brace line, and a stray-brace
   line; `_on_state` tracks the ESP's `stream_url` presence; and the 30 s
@@ -84,10 +77,9 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
 
 ```sh
 bash tests/run_tests.sh
-node tests/web_ui_harness.js                    # web UI JSON protocol (node)
 python3 tests/ai_control_json_harness.py        # LocalAI client JSON protocol
 python3 tests/bridge_auto_profile_harness.py    # bridge auto-profile + new commands
-python3 tests/bridge_stream_rearm_harness.py    # bridge stream re-arm (issue #57)
+python3 tests/bridge_stream_rearm_harness.py    # bridge stream re-arm (issue #57, to be removed with #200 bridge part)
 python3 tests/bridge_wifi_harness.py            # bridge set_wifi/get_wifi/reboot (issue #56)
 bash tests/wlan0_watchdog_harness.sh            # Pi WiFi watchdog recovery ladder (issue #68)
 ```
@@ -99,7 +91,6 @@ any failure.
 ## CI jobs ([.github/workflows/tests.yml](../.github/workflows/tests.yml))
 
 - `unit-tests` — the host-side firmware suite above.
-- `web-ui` — `tests/web_ui_harness.js`.
 - `python-checks` — `py_compile ai-control/LocalAI/ai_control.py` and a
   `pip install -r requirements.txt` smoke (issue #19).
 - `brain-tests` — the AI brain offline suite (see
@@ -121,8 +112,8 @@ any failure.
 
 The network stack itself (the shims in [tests/shims/](../tests/shims/) are
 compile-only stubs — no real sockets) and hardware-in-the-loop / OTA
-behavior. The WebSocket *command handler* in `tankie.ino` IS covered by
-`tests/test_ws_fallback.cpp` (issue #34).
+behavior. The ESP has no WebSocket handler any more (#200); the serial command handler
+is covered by `tests/test_serialproto.cpp`.
 
 ---
 

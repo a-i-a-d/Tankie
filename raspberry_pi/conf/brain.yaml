@@ -72,7 +72,7 @@ grab_http_timeout_s: 2.0
 reflex_obstacle_enabled: false
 # A4 (#80): true (default) = send drive 0 0 every idle tick (a stale drive can
 # never persist). false = send one confirmed stop when the tank goes idle, then
-# stay quiet so a human can drive from the web UI. Obstacle and pending stops
+# stay quiet so a human can drive from the Pi UI. Obstacle and pending stops
 # are always sent either way.
 reflex_idle_keepalive: true
 # A1 (#80): COCO classes that threaten the tank (configurable list).

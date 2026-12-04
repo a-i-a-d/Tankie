@@ -5,24 +5,23 @@
 The [ai-control/](../ai-control/) folder contains the code that connects an AI
 to the tank (see [ai-control/README.md](../ai-control/README.md) for what is
 what). The AI drives the tank **through the Pi serial bridge** (see
-[serial-protocol.md](serial-protocol.md)), not the ESP8266's WebSocket.
+[serial-protocol.md](serial-protocol.md)). The ESP8266 is serial-only: its
+WebSocket control path and web UI were removed in #200.
 
 ## Safety & state feedback
 
-- **Safety watchdog (firmware):** if the tank is driving and no command is
-  received for 5 seconds, the motors are stopped and the pan/tilt camera is
-  recentered automatically. A watchdog event is broadcast to all websocket
-  clients as `{"type":"watchdog"}` (issue #32).
-- **State feedback:** the periodic websocket broadcast includes the current
-  state in addition to the battery voltage, in the contract shape:
-  `{"type":"state","seq":N,"battery":...,"speed":...,"steer":...,"pan":...,"tilt":...,"net_mode":"sta"|"ap","net_ip":"192.168.x.y","stream_url":"http://192.168.1.42:8889/cam/"}`
-  (issue #32, #46, #51). The `net_mode` and `net_ip` fields let a client
-  determine the ESP's IP address and WiFi mode (STA vs AP) without needing the
-  boot console (issue #46). The `stream_url` field (issue #51) carries the
-  Pi's own video-stream endpoint, pushed by the bridge via the `set_stream`
-  command — the human web UI only shows the "Start video stream" button once a
-  `stream_url` has been seen, so the iframe always points at the Pi's current
-  (dynamic) IP.
+- **Safety watchdog (firmware):** while the tank is moving under serial
+  control and no drive/stop command arrives for 1 second
+  (`SERIAL_WATCHDOG_MS`), the motors are stopped and a watchdog event is sent
+  on the serial link as `{"type":"watchdog"}` (issue #29, #163). A stopped
+  tank never fires it.
+- **State feedback:** the serial link sends a state line about once a second,
+  in addition to the battery voltage, in the contract shape:
+  `{"type":"state","seq":N,"battery":...,"speed":...,"steer":...,"pan":...,"tilt":...,"net_mode":"sta"|"ap","net_ip":"192.168.x.y"}`
+  (issue #32, #46). The `net_mode` and `net_ip` fields let a client determine
+  the ESP's IP address and WiFi mode (STA vs AP) without needing the boot
+  console (issue #46). Protocol version 2 (#200) removed the `stream_url`
+  field and the `set_stream` command.
 - **JSON protocol (ai_control.py):** the LocalAI client speaks the JSON
   protocol contract — `{"cmd":"pan","angle":N}` / `{"cmd":"tilt","angle":N}`
   for the camera and one combined `{"cmd":"drive","speed":N,"steer":M}`
@@ -38,7 +37,7 @@ what). The AI drives the tank **through the Pi serial bridge** (see
   (`ui`, `cli`: `tankie-serial.py`, manual-test layer) use `human_profile`
   instead, which is off by default, so their drives are no longer clamped by
   `auto_profile`. `ai_control.py` also pre-clamps with its own `AUTO_PROFILE`
-  mirror. The web UI talks to the ESP WebSocket directly and is not clamped.
+  mirror.
   See [serial-protocol.md](serial-protocol.md#bridge-socket-src-tag-issue-192).
 - **Control modes (issue #193):** the bridge accepts AI-source commands only
   while the matching mode is `ai`. `ai_control.py` (`src: ai`) needs drive and
@@ -81,11 +80,10 @@ No network endpoints are hard-coded in the AI code.
   | `TANKIE_VIDEO_URL` | `video_url` | `rtsp://tankie_pi.local:8554/cam_low` | camera stream for OpenCV (fallbacks in the script) |
 
 - **`raspberry_pi/serial_bridge/`** (Pi bridge) — `TANKIE_BRIDGE_SOCK` /
-  `TANKIE_STATE_FILE` (see [serial-protocol.md](serial-protocol.md)); it
-  pushes the Pi's own `stream_url` to the ESP (issue #51).
-- **`tankie/data/`** (web UI) — stream URL is never hard-coded: the
-  `stream_url` field in every `state` broadcast (see above), pushed by the
-  bridge.
+  `TANKIE_STATE_FILE` (see [serial-protocol.md](serial-protocol.md)). Its
+  stream push (issue #51) is to be removed with the bridge part of #200.
+- **`tankie/data/`** (ESP LittleFS) — only a static pointer page and the Wi-Fi
+  portal form. The control UI is on the Pi (`http://<pi>:8090/`, #197/#198).
 
 > **Dependencies:** the Python side is standard PyPI packages (incl. the
 > `openai` SDK used only as the HTTP transport to LocalAI's OpenAI-compatible

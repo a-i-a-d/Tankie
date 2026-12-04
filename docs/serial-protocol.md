@@ -5,8 +5,13 @@
 The ESP8266 is controlled over the Pi's native UART0 (`/dev/ttyS0` @ 921600 8N1,
 wired TX→RX / RX→TX / GND→GND — the permanent control link; `/dev/ttyUSB0` is
 only the USB flashing adapter) using a line-oriented JSON protocol (NDJSON) — see
-[issue #29](https://github.com/a-i-a-d/Tankie/issues/29). The WiFi/WebUI path stays
-available as a fallback.
+[issue #29](https://github.com/a-i-a-d/Tankie/issues/29). This serial link is
+the **only** control path to the ESP (#200): the ESP has no WebSocket control
+and no web UI any more. The human control UI moves to the Pi (`http://<pi>:8090/`,
+#197/#198).
+There is no fallback control path while the Pi is down (decision in #187).
+The protocol version is **2** (`hello` `"proto":2`, see
+[Protocol version](#protocol-version-2-issue-200)).
 
 ## Pi → ESP (commands)
 
@@ -19,7 +24,6 @@ available as a fallback.
 {"cmd":"center"}
 {"cmd":"sweep","axis":"pan","from":0,"to":180,"steps":20}
 {"cmd":"stop"}
-{"cmd":"set_stream","ip":"192.168.1.42","port":8889,"path":"/cam/"}
 {"cmd":"set_wifi","ssid":"tankie-lan","pass":"hunter2","ip":"192.168.178.126","gateway":"192.168.178.1"}
 {"cmd":"set_wifi","reset":true}
 {"cmd":"get_wifi"}
@@ -29,13 +33,13 @@ available as a fallback.
 ## ESP → Pi (responses)
 
 ```json
-{"type":"hello","proto":1,"fw":"v0.1-serial"}
+{"type":"hello","proto":2,"fw":"v0.1-serial"}
 {"type":"ack","seq":1}
 {"type":"error","seq":2,"code":"range","field":"speed"}
 {"type":"error","seq":2,"code":"overflow"}
 {"type":"watchdog"}
 {"type":"sweep","axis":"pan","done":true}
-{"type":"state","seq":1,"battery":7.42,"speed":50,"steer":0,"pan":90,"tilt":90,"net_mode":"sta","net_ip":"192.168.1.42","stream_url":"http://192.168.1.42:8889/cam/"}
+{"type":"state","seq":1,"battery":7.42,"speed":50,"steer":0,"pan":90,"tilt":90,"net_mode":"sta","net_ip":"192.168.1.42"}
 {"type":"wifi","ssid":"tankie-lan","mode":"sta","ip":"192.168.178.126"}
 ```
 
@@ -51,13 +55,6 @@ the request's `id` never confirms that request.
 
 ## Command notes
 
-`set_stream` lets the Pi — the only component that knows its own (dynamic) IP —
-push its video-stream endpoint to the ESP. The ESP stores it and appends it as
-`stream_url` to every `state` broadcast; the human web UI then points its video
-iframe at that URL instead of a hard-coded address. The field is omitted until
-the Pi has sent one, so the line shape is unchanged for pairs that do not use
-it.
-
 `set_wifi` / `get_wifi` / `reboot` let the Pi — or a Pi-only agent — re-network
 and restart the tank over the serial link without a browser. `set_wifi` stores
 the WiFi config (ssid / pass / optional static ip + gateway, or `reset:true` to
@@ -66,17 +63,28 @@ uses (see [wifi-config.md](wifi-config.md)) and reboots to apply — the exact
 same path, so the web and serial config paths behave identically. `get_wifi`
 echoes the current `ssid` / `mode` / `ip` (no password). `reboot` restarts the
 ESP on demand (so an agent with only serial access can reboot the tank without
-power-cycling). All three are additive — protocol version stays 1.
+power-cycling). `set_wifi`, `get_wifi` and `reboot` have been part of the
+protocol since proto 1.
 
-The ESP keeps the `stream_url` only in RAM, so an ESP reboot loses it. The
-bridge therefore self-heals: it tracks whether the ESP currently holds a
-`stream_url` (from the ESP's own `state` broadcasts) and, on its 30 s stream
-tick, force-pushes `set_stream` once whenever the Pi has a LAN IP but the ESP
-reports no `stream_url`; the push stops as soon as the ESP confirms the URL, so
-it never spams. This restores the "Start video stream" button within ~30 s of an
-ESP reboot even if the `hello` handshake is missed (e.g. when boot noise and the
-`hello` land on the same serial line — the reader now extracts the first
-parseable JSON object instead of requiring the line to start with `{`).
+> **To be removed with the bridge part of #200:** the bridge's stream re-push
+> (it re-sends `set_stream` on every ESP reboot and on its 30 s stream tick
+> when the ESP reports no `stream_url`). The ESP ignores `set_stream` since
+> proto 2, so the re-push does nothing useful now.
+
+## Protocol version 2 (issue #200)
+
+`proto` 2 is the first version after the ESP control split:
+
+- **Removed:** `set_stream` (and the `stream_url` field in `state`). A
+  `set_stream` line now takes the unknown-command path: the ESP ignores it
+  silently. It sends no `ack` and no `error`, and `seq` does not change.
+- **Removed (not part of the protocol):** the ESP WebSocket control path, the
+  ESP web UI and the stream push. Their code is gone from the firmware.
+  The old ESP UI is kept in [greygoo/Tankie-RC](https://github.com/greygoo/Tankie-RC).
+- **Kept:** the serial commands above, `set_wifi` / `get_wifi` / `reboot`,
+  the Wi-Fi config portal (port 8080) and ElegantOTA (`/update`) for recovery.
+- **Bridge check (follow-up part of #200):** the bridge does not yet compare
+  `proto` with the value it expects.
 
 ## Rules
 
@@ -88,7 +96,8 @@ watchdog is armed only while the tank is moving under serial control (the last
 emits no `watchdog` event. It emits `{"type":"watchdog"}` once per silence and
 re-arms on the next `drive`/`stop`;
 seq-based acks so a dead link is detectable; a hello/proto handshake catches
-firmware/Pi mismatches. Non-JSON lines (debug output) are ignored.
+firmware/Pi mismatches (the bridge check comes with the bridge part of #200).
+Non-JSON lines (debug output) are ignored.
 
 **Field parsing** (issue #159):
 
@@ -105,7 +114,7 @@ firmware/Pi mismatches. Non-JSON lines (debug output) are ignored.
   e.g. `{"cmd":"drive","speed":50}` drives straight at 50 and stops steering. Send
   both fields to control both axes. This is the intended behaviour and is unchanged.
   Only a truly absent key triggers it; an invalid value does not (see above).
-- **Missing required fields** (`pan`/`tilt`/`pan-rel`/`tilt-rel`/`sweep`/`set_stream`)
+- **Missing required fields** (`pan`/`tilt`/`pan-rel`/`tilt-rel`/`sweep`)
   are still reported as `"code":"missing"`.
 - **Strings** may contain backslash escapes; the parser skips the escaped byte
   and does not decode `\uXXXX`. A backslash at the very end of a line is an
@@ -120,8 +129,7 @@ ESP discards the whole line up to its newline, emits
 `{"type":"error","seq":N,"code":"overflow"}` (no `field`), and does not apply
 the command. The `seq` is the ESP's last applied seq, as for other errors. The
 Pi bridge treats it like any other error: it reports the rejection, and the
-next line is read normally. A WebSocket message longer than 256 bytes is
-dropped with a log line only (the WS path has no error replies).
+next line is read normally.
 
 ## Steer sign convention
 
@@ -129,10 +137,10 @@ dropped with a log line only (the WS path has no error replies).
 `steer > 0` = turn **RIGHT**, `steer < 0` = turn **LEFT** (the inner wheel is
 the one on the turn's center side). This is the single convention used across
 the whole stack — the firmware (`tankie/wheels.cpp`), the reflex brain
-(`raspberry_pi/brain/reflex.py`), `ai_control.py` and the web-UI
+(`raspberry_pi/brain/reflex.py`), `ai_control.py` and the Pi UI
 joystick — and matches the intuitive / VLM-output convention.
 
-## Pan/tilt improvements (additive — protocol version stays 1)
+## Pan/tilt improvements (added in proto 1)
 
 - `pan-rel` / `tilt-rel` move the servo by a delta from the current angle
   (clamped to 0–180).
@@ -147,8 +155,8 @@ The **speed profile** is enforced in the bridge
 clamped by `auto_profile`, every `drive` from a human source by
 `human_profile` (`max_speed`/`max_steer`) before it reaches the ESP. The
 250 ms keep-alive re-sends the clamped values. `human_profile` is off by
-default (full ±255). The web UI (direct ESP WebSocket) and
-`tankie-serial.py --raw` bypass the bridge and are not clamped.
+default (full ±255). `tankie-serial.py --raw` bypasses the bridge and is not
+clamped.
 
 ## Bridge socket: `src` tag (issue #192)
 
@@ -250,7 +258,8 @@ stops 500–750 ms after the last refresh.
   directly). Installed by `setup.sh` as `tankie-serial` in `/usr/local/bin`.
 - `conf/serial_bridge.yaml` — single config source (serial_port, baud,
   keepalive_ms, ack_timeout_ms, state_file, socket_path, stream_port,
-  stream_path). Installed by `setup.sh` to `/etc/tankie/serial_bridge.yaml`;
+  stream_path; the last two are to be removed with the bridge part of #200).
+  Installed by `setup.sh` to `/etc/tankie/serial_bridge.yaml`;
   `--config` wins, then the installed system config, then the checkout-relative
   `conf/` (dev execution).
 - `tankie-serial.service` — systemd unit (`Restart=always`, dialout group),
