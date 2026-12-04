@@ -121,12 +121,14 @@ var JoyStick = (function(container, parameters, callback)
         canvas.addEventListener("touchstart", onTouchStart, false);
         document.addEventListener("touchmove", onTouchMove, false);
         document.addEventListener("touchend", onTouchEnd, false);
+        document.addEventListener("touchcancel", onTouchEnd, false); // Tankie patch (#148): system gestures cancel the touch
     }
     else
     {
         canvas.addEventListener("mousedown", onMouseDown, false);
         document.addEventListener("mousemove", onMouseMove, false);
         document.addEventListener("mouseup", onMouseUp, false);
+        window.addEventListener("blur", onMouseUp, false); // Tankie patch (#148): mouseup is lost on alt-tab / blur
     }
     // Draw the object
     drawExternal();
@@ -217,7 +219,12 @@ var JoyStick = (function(container, parameters, callback)
 
     function onTouchEnd(event)
     {
-        if (event.changedTouches[0].identifier !== touchId) return;
+        // Tankie patch (#148): match this stick's touch in ALL changedTouches (both thumbs can lift in one event).
+        var released = false;
+        for (var i = 0; i < event.changedTouches.length; i++) {
+            if (event.changedTouches[i].identifier === touchId) released = true;
+        }
+        if (!released) return;
 
         pressed = 0;
         // If required reset position store variable
@@ -252,6 +259,12 @@ var JoyStick = (function(container, parameters, callback)
     /* To simplify this code there was a new experimental feature here: https://developer.mozilla.org/en-US/docs/Web/API/MouseEvent/offsetX , but it present only in Mouse case not metod presents in Touch case :-( */
     function onMouseMove(event) 
     {
+        // Tankie patch (#148): no button held any more -> the mouseup was lost; release now.
+        if(pressed === 1 && event.buttons === 0)
+        {
+            onMouseUp(event);
+            return;
+        }
         if(pressed === 1)
         {
             movedX = event.pageX;
