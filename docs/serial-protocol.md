@@ -168,7 +168,7 @@ its source. It is self-declared (trust-based, not a security boundary):
 |--------|---------|---------------------|--------------------------------------------|
 | `brain`| AI      | `auto_profile`      | `raspberry_pi/brain/bridge_client.py`      |
 | `ai`   | AI      | `auto_profile`      | `ai-control/LocalAI/ai_control.py`         |
-| `ui`   | human   | `human_profile`     | Pi UI backend (planned, #197)              |
+| `ui`   | human   | `human_profile`     | Pi UI backend (#197, #198)                 |
 | `cli`  | human   | `human_profile`     | `tankie-serial.py` (socket mode), manual-test bridge adapter, `flash_ota.sh` |
 
 A missing, unknown or non-string `src` is treated as `cli` (human). `src` is
@@ -273,9 +273,11 @@ stops 500–750 ms after the last refresh.
 - `setup-serial.sh` — idempotent installer (deps, udev rule, systemd). Invoked
   by `setup.sh`; also runnable standalone for just the serial bridge.
 - `tankie-ui.service` — the Pi UI (`raspberry_pi/ui/`, port 8090, HTTP Basic
-  login). Its only bridge call so far is `{"cmd":"state","src":"ui"}` for
-  `GET /api/state` (503 JSON when the bridge is unreachable). It sends no drive
-  commands yet (control arrives in #198). Details in
+  login). Its bridge calls, all with `src: ui`: `state` for `GET /api/state`
+  (503 JSON when the bridge is unreachable), and on `/ws/control` the drive,
+  `stop`, `control` and `maintenance` commands, plus pan/tilt/center (#198;
+  only the driver's drive and the camera operator's pan/tilt/center are
+  forwarded). Details in
   [raspberry_pi/README.md](../raspberry_pi/README.md#pi-ui-control-and-config-page).
 - `test_serial_proto.py` — raw-port protocol test (T1–T10, incl. the pan-rel /
   tilt-rel / center / sweep commands).

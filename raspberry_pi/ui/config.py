@@ -11,6 +11,8 @@ Layout (see ``conf/ui.yaml``)::
     port: 8090
     bridge_socket: /run/tankie/bridge.sock
     bridge_timeout_s: 1.0
+    on_driver_disconnect: stay_human  # or switch_to_ai (issue #198)
+    task_file: /var/lib/tankie/task.json
     auth:
       username: Tankie
       password_hash: scrypt$...     # written by `set-password`; absent = default
@@ -35,6 +37,7 @@ __all__ = [
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_USERNAME",
     "DEFAULT_PASSWORD",
+    "ON_DRIVER_DISCONNECT_CHOICES",
     "resolve_config_path",
     "validate_username",
     "load_config",
@@ -51,6 +54,14 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8090
 DEFAULT_BRIDGE_SOCKET = "/run/tankie/bridge.sock"
 DEFAULT_BRIDGE_TIMEOUT_S = 1.0
+# Issue #198: what the bridge does when the driver's browser goes away. The
+# bridge is always stopped first; "stay_human" keeps drive in human mode (AI
+# locked out), "switch_to_ai" then hands drive back to the AI.
+ON_DRIVER_DISCONNECT_CHOICES = ("stay_human", "switch_to_ai")
+DEFAULT_ON_DRIVER_DISCONNECT = "stay_human"
+# Same file as the brain's task_file (conf/brain.yaml); the UI writes it the way
+# `brain_cli task` does.
+DEFAULT_TASK_FILE = "/var/lib/tankie/task.json"
 _MAX_USERNAME_LEN = 64
 
 
@@ -64,6 +75,8 @@ class UIConfig:
     port: int = DEFAULT_PORT
     bridge_socket: str = DEFAULT_BRIDGE_SOCKET
     bridge_timeout_s: float = DEFAULT_BRIDGE_TIMEOUT_S
+    on_driver_disconnect: str = DEFAULT_ON_DRIVER_DISCONNECT
+    task_file: str = DEFAULT_TASK_FILE
     username: str = DEFAULT_USERNAME
     # None means "no credentials stored": the default password applies.
     password_hash: Optional[str] = None
@@ -142,6 +155,12 @@ def load_config(path: Optional[str] = None) -> UIConfig:
             or not 0.05 <= float(timeout) <= 10:
         raise ConfigError(f"{resolved}: bridge_timeout_s must be a number 0.05-10")
 
+    on_disconnect = data.get("on_driver_disconnect", DEFAULT_ON_DRIVER_DISCONNECT)
+    if on_disconnect not in ON_DRIVER_DISCONNECT_CHOICES:
+        raise ConfigError(
+            f"{resolved}: on_driver_disconnect must be one of "
+            + ", ".join(ON_DRIVER_DISCONNECT_CHOICES))
+
     auth = data.get("auth") or {}
     if not isinstance(auth, dict):
         raise ConfigError(f"{resolved}: auth must be a mapping")
@@ -154,6 +173,8 @@ def load_config(path: Optional[str] = None) -> UIConfig:
         port=port,
         bridge_socket=_as_str(data, "bridge_socket", DEFAULT_BRIDGE_SOCKET, f"{resolved}: "),
         bridge_timeout_s=float(timeout),
+        on_driver_disconnect=on_disconnect,
+        task_file=_as_str(data, "task_file", DEFAULT_TASK_FILE, f"{resolved}: "),
         username=_checked_username(auth, resolved),
         password_hash=password_hash,
         source=str(resolved),

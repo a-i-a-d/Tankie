@@ -15,6 +15,12 @@ host: 0.0.0.0
 port: 8090
 bridge_socket: /run/tankie/bridge.sock
 bridge_timeout_s: 1.0
+# Control tab (issue #198). What to do after the driver's browser goes away:
+#   stay_human  (default) stop the tank, keep drive in human mode (AI locked out)
+#   switch_to_ai  stop the tank, then hand drive back to the AI
+on_driver_disconnect: stay_human
+# The brain's task file (same as brain.yaml task_file): the task box writes it.
+task_file: /var/lib/tankie/task.json
 
 auth:
   username: Tankie

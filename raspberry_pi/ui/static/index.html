@@ -17,20 +17,83 @@
 
   <main>
     <section role="tabpanel" id="panel-control" aria-labelledby="tab-control" class="panel">
-      <p class="placeholder">Control arrives in a later step (issue #198).</p>
-      <div class="status">
-        <div class="status-head">
-          <span>Bridge state</span>
-          <button type="button" id="state-refresh">Refresh</button>
-        </div>
-        <pre id="state-output" aria-live="polite">loading…</pre>
+      <div class="video">
+        <iframe id="video" title="Camera" allow="autoplay" src="about:blank"></iframe>
       </div>
+
+      <div class="banner" id="role" role="status" aria-live="polite">connecting…</div>
+      <button type="button" id="takeover" class="takeover" hidden>Take over drive</button>
+      <div class="banner" id="cam-role" role="status" aria-live="polite">camera: connecting…</div>
+      <button type="button" id="takeover-camera" class="takeover" hidden>Take over camera</button>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Drive</h2>
+          <div class="joystick" id="drive-stick" aria-label="Drive joystick" role="slider" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">
+            <div class="knob" id="drive-knob"></div>
+          </div>
+          <p class="readout" id="drive-readout">speed 0 · steer 0</p>
+        </div>
+
+        <div class="card">
+          <h2>Camera</h2>
+          <label class="slider">Pan <span id="pan-value">–</span>
+            <input type="range" id="pan" min="0" max="180" value="90" disabled>
+          </label>
+          <label class="slider">Tilt <span id="tilt-value">–</span>
+            <input type="range" id="tilt" min="0" max="180" value="90" disabled>
+          </label>
+          <button type="button" id="center" disabled>Center</button>
+        </div>
+
+        <div class="card">
+          <h2>Modes</h2>
+          <p class="label">Drive</p>
+          <div class="seg" id="mode-drive">
+            <button type="button" data-mode="ai">AI</button>
+            <button type="button" data-mode="human">Human</button>
+          </div>
+          <p class="label">Camera</p>
+          <div class="seg" id="mode-camera">
+            <button type="button" data-mode="ai">AI</button>
+            <button type="button" data-mode="human">Human</button>
+          </div>
+          <label class="check"><input type="checkbox" id="maintenance" disabled> Maintenance mode (CLI may drive)</label>
+        </div>
+
+        <div class="card">
+          <h2>Status</h2>
+          <dl class="status-list">
+            <dt>Bridge link</dt><dd id="st-link">–</dd>
+            <dt>Battery</dt><dd id="st-battery">–</dd>
+            <dt>Speed / steer</dt><dd id="st-speed">–</dd>
+            <dt>Watchdog</dt><dd id="st-watchdog">–</dd>
+            <dt>Drive role</dt><dd id="st-role">–</dd>
+            <dt>Camera role</dt><dd id="st-cam-role">–</dd>
+            <dt>Brain task</dt><dd id="st-task">–</dd>
+            <dt>Pending action, last VLM decision, reflex</dt><dd id="st-brain">not published by the brain yet</dd>
+          </dl>
+        </div>
+
+        <div class="card wide">
+          <h2>Task</h2>
+          <form id="task-form" class="task-form">
+            <input type="text" id="task-text" maxlength="2000" placeholder="e.g. drive to the red box" autocomplete="off">
+            <button type="submit" id="task-send">Send</button>
+            <button type="button" id="task-clear">Clear</button>
+          </form>
+        </div>
+      </div>
+
+      <p class="message" id="message" role="alert" aria-live="assertive"></p>
     </section>
 
     <section role="tabpanel" id="panel-config" aria-labelledby="tab-config" class="panel" hidden>
       <p class="placeholder">Config arrives in a later step (issue #199).</p>
     </section>
   </main>
+
+  <button type="button" id="stop" class="stop">STOP</button>
 
   <script src="/static/app.js"></script>
 </body>
