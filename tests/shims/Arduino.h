@@ -61,9 +61,14 @@ extern unsigned long host_now_ms;
 inline unsigned long millis() { return host_now_ms; }
 inline void host_set_millis(unsigned long ms) { host_now_ms = ms; }
 
-// delay(): the firmware uses it between the battery ADC samples. On the
-// host it is a no-op (the samples are driven by the host_adc[] table).
-inline void delay(unsigned long ms) { (void)ms; }
+// delay(): the firmware uses it between the battery ADC samples (short) and
+// for the 3 s pre-reboot wait (issue #153). On the host it does not sleep;
+// a delay of >= 1000 ms snapshots host_pwm[] into host_pwm_at_long_delay[]
+// so tests can assert the motors were already stopped when the wait began.
+// (State and definition in tests/test_main.cpp.)
+extern int host_long_delay_count;
+extern int host_pwm_at_long_delay[64];
+void delay(unsigned long ms);
 
 // ---------------------------------------------------------------------------
 // Deterministic GPIO: digitalRead() / digitalWrite() read/write a pin table

@@ -47,8 +47,13 @@ extern WiFiClass WiFi;
 
 // The core's ESP object: wifimanager.cpp calls ESP.restart() after a
 // config save. Compile-only on the host.
+// Issue #153: restart() records that it was called and snapshots the PWM
+// outputs at that instant, so tests can assert the motors were already
+// stopped before the reboot. (State defined in tests/test_main.cpp.)
+extern int host_restart_count;
+extern int host_pwm_at_restart[64];
 class ESPClass {
  public:
-  void restart() {}
+  void restart();
 };
 extern ESPClass ESP;

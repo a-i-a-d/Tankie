@@ -76,6 +76,10 @@ public:
   // True while a set_wifi save/reset is pending a reboot (issue #56).
   bool          rebootPending() const { return rebootPending_; }
 
+  // Issue #153: optional hook run before (and again right before the restart
+  // of) a pending reboot, so the sketch can stop the motors and block WS drive.
+  void setPreRebootHook(void (*hook)()) { preRebootHook_ = hook; }
+
   // Test hook: inject a command line directly (bypasses Serial).
   void injectLine(const char* line);
 
@@ -96,6 +100,8 @@ private:
   unsigned long seq_;
   bool          watchdogFired_;
   bool          rebootPending_;   // issue #56: set_wifi save/reset awaiting reboot
+  void        (*preRebootHook_)() = nullptr;   // issue #153
+  void          haltForReboot();
   unsigned long lastDriveCmdMs_;
   unsigned long lastStateBroadcastMs_;
 

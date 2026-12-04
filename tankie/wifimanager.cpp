@@ -178,7 +178,9 @@ bool WiFiManager::begin(const char* apSsid, const char* apPassword) {
 void WiFiManager::loop() {
   if (_rebootPending) {
     Serial.println("[WiFiManager] config saved - rebooting to apply");
+    if (_preRebootHook) _preRebootHook();   // issue #153: stop motors first
     delay(REBOOT_DELAY_MS);
+    if (_preRebootHook) _preRebootHook();   // re-apply right before the restart
     ESP.restart();
   }
 }

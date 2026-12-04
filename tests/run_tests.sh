@@ -55,6 +55,7 @@ TESTS=(
   tests/test_wifimanager.cpp
   tests/test_set_wifi.cpp
   tests/test_ota_powersave.cpp
+  tests/test_reboot_guard.cpp
 )
 
 echo "[run_tests] compiling: ${MODULES[*]}"
