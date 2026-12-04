@@ -26,8 +26,8 @@
 #
 #   bridge-safety  - the serial-bridge safety-net guard (issue #98):
 #                    py_compile bridge.py + the offline bridge harnesses
-#                    (command timeout / auto-profile / stream re-arm /
-#                    set_wifi). The command-timeout harness guards the net
+#                    (command timeout / keep-alive / auto-profile / stream
+#                    re-arm / set_wifi). The command-timeout harness guards the net
 #                    that stops the tank if the brain process dies.
 #
 #   vlm-bench      - the VLM-benchmark tool guard (issue #81): py_compile the
@@ -159,6 +159,8 @@ jobs:
         run: python tests/bridge_wifi_harness.py
       - name: Run the bridge ack-verification harness (issue #106)
         run: python tests/bridge_ack_verification_harness.py
+      - name: Run the bridge keep-alive harness (issue #138)
+        run: python tests/bridge_keepalive_harness.py
 
   vlm-bench:
     runs-on: ubuntu-latest

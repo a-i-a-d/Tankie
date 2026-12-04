@@ -54,6 +54,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -470,20 +471,23 @@ class Bridge:
             # commands, clear the active drive and send one stop BEFORE we
             # would re-send a stale non-zero drive.
             self._check_command_timeout()
+            # Issue #138: read AND send under _active_drive_lock so a zero
+            # drive dispatched concurrently cannot be overtaken by a stale
+            # non-zero keep-alive write.
             with self._active_drive_lock:
                 drive = dict(self._active_drive) if self._active_drive else None
 
-            if drive:
-                now_ms = int(time.time() * 1000)
-                if now_ms - self._last_send_ms >= self.cfg["keepalive_ms"]:
-                    try:
-                        self._send_line({"cmd": "drive",
-                                         "speed": drive["speed"],
-                                         "steer": drive["steer"]})
-                        self._last_send_ms = now_ms
-                    except Exception as e:
-                        log.error("keep-alive send failed: %s", e)
-                        self.state.update(link_up=False)
+                if drive:
+                    now_ms = int(time.time() * 1000)
+                    if now_ms - self._last_send_ms >= self.cfg["keepalive_ms"]:
+                        try:
+                            self._send_line({"cmd": "drive",
+                                             "speed": drive["speed"],
+                                             "steer": drive["steer"]})
+                            self._last_send_ms = now_ms
+                        except Exception as e:
+                            log.error("keep-alive send failed: %s", e)
+                            self.state.update(link_up=False)
 
             time.sleep(keepalive_s)
 
@@ -697,10 +701,21 @@ class Bridge:
         an immediate reply is not lost, and it is removed on every exit path,
         so a late reply after a timeout is ignored.
         """
-        cid, waiter = self._register(cmd_name)
-        try:
+        with self._cmd_waiter(cmd_name) as (cid, waiter):
             sent = self._send_line(dict(payload, id=cid))
             return self._ack_result(cmd_name, sent, waiter)
+
+    @contextlib.contextmanager
+    def _cmd_waiter(self, cmd_name):
+        """Register a waiter for one acked command and always remove it.
+
+        Lets a caller send the line under its own lock (drive, issue #138)
+        and wait for the ack after releasing it, while a write that raises
+        still cannot leak the waiter into _pending.
+        """
+        cid, waiter = self._register(cmd_name)
+        try:
+            yield cid, waiter
         finally:
             with self._ack_lock:
                 self._pending.pop(cid, None)
@@ -753,20 +768,36 @@ class Bridge:
             # Autonomous drive profile (issue #31): clamp before sending and
             # before storing (so the keep-alive re-sends the clamped values).
             speed, steer, clamped = self._clamp_drive(speed, steer)
-            with self._active_drive_lock:
-                self._active_drive = {"speed": speed, "steer": steer}
-                # Issue #98: a `drive` command is proof the client is alive —
-                # refresh the freshness timestamp (read by _writer_loop).
-                self._last_cmd_ms = int(time.time() * 1000)
-            self._last_send_ms = int(time.time() * 1000)
-            # A fresh drive command means the client is (re-)engaged — clear
-            # any prior command-timeout flag so state reflects "alive" now.
-            self.state.update(last_command={"cmd": "drive", "speed": speed, "steer": steer},
-                              command_timeout_fired=False)
-            # Issue #106: "ok" means the ESP executed the command. If the
-            # serial handle was closed the line was dropped -> ok:false;
-            # otherwise wait (bounded) for the ESP's reply to this id.
-            result = self._send_cmd("drive", {"cmd": "drive", "speed": speed, "steer": steer})
+            with self._cmd_waiter("drive") as (cid, waiter):
+                # Issue #138: a zero drive (the brain's idle `drive 0 0`) is
+                # sent once but must NOT become the active drive — otherwise
+                # the keep-alive re-sends `drive 0 0` every 250 ms forever.
+                # The state update and the send happen under
+                # _active_drive_lock so _writer_loop can never re-send a stale
+                # non-zero drive after this zero drive has been written. The
+                # ack wait happens after the lock is released, so the
+                # keep-alive is never blocked for up to ack_timeout_ms.
+                with self._active_drive_lock:
+                    if speed == 0 and steer == 0:
+                        self._active_drive = None
+                    else:
+                        self._active_drive = {"speed": speed, "steer": steer}
+                    # Issue #98: a `drive` command is proof the client is
+                    # alive — refresh the freshness timestamp (read by
+                    # _writer_loop).
+                    self._last_cmd_ms = int(time.time() * 1000)
+                    sent = self._send_line({"cmd": "drive", "speed": speed,
+                                            "steer": steer, "id": cid})
+                self._last_send_ms = int(time.time() * 1000)
+                # A fresh drive command means the client is (re-)engaged —
+                # clear any prior command-timeout flag so state reflects
+                # "alive" now.
+                self.state.update(last_command={"cmd": "drive", "speed": speed, "steer": steer},
+                                  command_timeout_fired=False)
+                # Issue #106/#137: "ok" means the ESP executed the command. If
+                # the serial handle was closed the line was dropped ->
+                # ok:false; otherwise wait (bounded) for the reply to this id.
+                result = self._ack_result("drive", sent, waiter)
             if clamped:
                 result["clamped"] = clamped
             return result
