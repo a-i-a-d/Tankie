@@ -11,6 +11,8 @@
 //   - LittleFS.begin() fails -> setup() still calls ElegantOTA.begin() and
 //     starts the port-80 server, and fsMounted is false;
 //   - the GET "/" handler then answers 503 text/plain mentioning /update;
+//   - the config portal GET "/" (port 8080) answers 503 with a portal-specific
+//     notice (Wi-Fi can still be saved via POST, which uses EEPROM);
 //   - LittleFS.begin() succeeds -> fsMounted is true (the normal path).
 #include "test_main.h"
 #include <Arduino.h>
@@ -33,6 +35,7 @@ static void resetBoot() {
   host_otaBeginCalls = 0;
   host_server80_begun = false;
   host_server80_rootGet = nullptr;
+  host_server8080_rootGet = nullptr;
   host_lastSendCode = 0;
   host_lastSendBody = "";
 }
@@ -59,6 +62,21 @@ TEST(littlefs_fail_root_serves_recovery_text) {
   CHECK_EQ_INT(host_lastSendCode, 503);
   CHECK(host_lastSendBody.find("/update") != std::string::npos);
   CHECK(host_lastSendBody.find("LittleFS") != std::string::npos);
+}
+
+// T2b - LittleFS fails: the config portal's GET "/" (port 8080) explains
+// that Wi-Fi can still be saved via POST, and names the AP-mode OTA URL.
+TEST(littlefs_fail_portal_root_serves_portal_recovery_text) {
+  resetBoot();
+  setup();
+  CHECK(host_server8080_rootGet != nullptr);
+  if (host_server8080_rootGet != nullptr) {
+    host_server8080_rootGet(new AsyncWebServerRequest());
+  }
+  CHECK_EQ_INT(host_lastSendCode, 503);
+  CHECK(host_lastSendBody.find("Wi-Fi setup form") != std::string::npos);
+  CHECK(host_lastSendBody.find("ssid") != std::string::npos);
+  CHECK(host_lastSendBody.find("http://192.168.4.1/update") != std::string::npos);
 }
 
 // T3 - LittleFS mounts: normal path, fsMounted true, OTA still started once.

@@ -40,7 +40,17 @@ bool fsMounted = false;
 // Plain-text recovery message served instead of the LittleFS web UI.
 static const char FS_RECOVERY_MSG[] =
     "The Tankie filesystem (LittleFS) failed to mount, so the web UI is unavailable.\n"
-    "OTA is still running: open http://<tank-ip>/update (ElegantOTA, port 80) to flash a new image.\n";
+    "OTA is still running: open http://<tank-ip>/update (ElegantOTA, port 80) to flash a new image.\n"
+    "If the tank is in config-AP mode (Wi-Fi \"tankie-esp\"), that is http://192.168.4.1/update.\n";
+
+// Same for the config portal (port 8080): the Wi-Fi form is a LittleFS file,
+// but the POST save goes to EEPROM, so Wi-Fi can still be configured.
+static const char FS_RECOVERY_PORTAL_MSG[] =
+    "The Tankie filesystem (LittleFS) failed to mount, so the Wi-Fi setup form is unavailable.\n"
+    "Wi-Fi settings can still be saved by POSTing the form fields (ssid, pass, optional ip, gateway) to this page, e.g.:\n"
+    "  curl -d ssid=MyWifi -d pass=secret http://192.168.4.1:8080/\n"
+    "To restore the web UI, flash a new filesystem image at http://<tank-ip>/update "
+    "(http://192.168.4.1/update in config-AP mode).\n";
 
 
 float vin = 0.0;
@@ -235,7 +245,7 @@ void setup() {
   {
     Serial.println("config portal: requested /");
     if (!fsMounted) {
-      request->send(503, "text/plain", FS_RECOVERY_MSG);
+      request->send(503, "text/plain", FS_RECOVERY_PORTAL_MSG);
       return;
     }
     request->send(LittleFS, "/wifimanager.html", "text/html");
