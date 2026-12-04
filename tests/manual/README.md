@@ -8,8 +8,13 @@ motor H-bridge + camera Pi) and/or a specific network state, so they are run by
 a human on the box rather than in CI. They are **not** part of the automated
 host suite (`tests/run_tests.sh`), which is what CI runs.
 
+> **First run after a fresh install?** Start with the
+> [full setup checklist](full_setup_checklist.md). It goes in order, from the
+> ESP flash to an end-to-end test of the design, and each step says what to expect.
+
 | Test | What it needs | What it does |
 |------|---------------|--------------|
+| `full_setup_checklist.md` | A new or wiped setup: the ESP, the Pi, LocalAI for the AI steps | **Manual checklist** from the ESP flash through the Pi install, the UI, the control modes, AI mode, OTA and latency. Run it in order and tick each step as you go. |
 | `flash_ota_test.sh` | The tank Pi + the ESP8266 (D1 Mini) on its `tankie-esp` fallback AP, serial console on `/dev/ttyUSB0` | One-command OTA acceptance test: confirms the AP is visible, joins the `tankie-esp` AP, captures the ESP console, verifies the web/OTA endpoints before **and** after, runs `raspberry_pi/flash_ota.sh` (firmware + data partition), then **always** restores the infrastructure WiFi. Run with `bash tests/manual/flash_ota_test.sh`. |
 | `run_manual.py` + `specs/` | The tank Pi, tank powered + on a clear surface, bridge daemon running | **Systematic low→high integration test harness** (issue #87): walks the test plan, shows the expected hardware behaviour, sends the action through the right layer, auto-checks machine-verifiable evidence, and asks PASS/FAIL/SKIP + a comment. See below. |
 

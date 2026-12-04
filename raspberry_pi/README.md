@@ -78,6 +78,9 @@ That's it. `setup.sh` handles the camera enable, the binary, the config, and
 the service. If the camera was enabled for the first time, reboot once so the
 driver loads and `/dev/video0` appears.
 
+For a full setup from scratch, from the ESP flash to the end-to-end test, follow
+the [full setup checklist](../tests/manual/full_setup_checklist.md).
+
 ## Why mediamtx (and why this version)
 
 - **Self-contained binary.** The official `mediamtx` release binary embeds the
