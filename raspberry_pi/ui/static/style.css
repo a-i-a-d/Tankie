@@ -1,0 +1,79 @@
+/* Tankie Pi UI — mobile-first, no external fonts or CDN (the Pi may be offline). */
+:root {
+  color-scheme: light dark;
+  --accent: #269900;
+  --bg: #f4f5f2;
+  --fg: #1d1f1a;
+  --muted: #6b6f66;
+  --panel: #ffffff;
+  --border: #d5d8cf;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151712; --fg: #e9ece4; --muted: #9aa092; --panel: #1f221b; --border: #343829; }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 16px;
+}
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.topbar h1 { margin: 0; font-size: 1.25rem; }
+.tabs { display: flex; gap: 4px; }
+.tabs button {
+  min-height: 44px;           /* touch target */
+  min-width: 96px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.tabs button[aria-selected="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+main { padding: 16px; max-width: 720px; margin: 0 auto; }
+.panel[hidden] { display: none; }
+.placeholder { color: var(--muted); }
+.status {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.status-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.status-head button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+pre {
+  margin: 8px 0 0;
+  padding: 8px;
+  overflow: auto;
+  max-height: 60vh;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

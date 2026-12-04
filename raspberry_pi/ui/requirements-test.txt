@@ -1,0 +1,15 @@
+# Tankie Pi UI — test dependencies on top of the runtime set (issue #197).
+#
+# Used by CI (the ui-tests job), by tests/run_ui_tests.sh and by developers.
+# The Pi installer does NOT use this file (it installs requirements.txt only).
+# Fully pinned, including the transitive test packages.
+-r requirements.txt
+
+pytest==9.2.0
+httpx==0.29.0
+httpcore==1.0.9
+certifi==2026.11.20
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0

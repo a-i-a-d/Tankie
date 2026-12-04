@@ -197,6 +197,11 @@ now manual/CLI/UI drives are not clamped by `auto_profile`.
   system paths.
 - `setup-serial.sh` — idempotent installer (deps, udev rule, systemd). Invoked
   by `setup.sh`; also runnable standalone for just the serial bridge.
+- `tankie-ui.service` — the Pi UI (`raspberry_pi/ui/`, port 8090, HTTP Basic
+  login). Its only bridge call so far is `{"cmd":"state","src":"ui"}` for
+  `GET /api/state` (503 JSON when the bridge is unreachable). It sends no drive
+  commands yet (control arrives in #198). Details in
+  [raspberry_pi/README.md](../raspberry_pi/README.md#pi-ui-control-and-config-page).
 - `test_serial_proto.py` — raw-port protocol test (T1–T10, incl. the pan-rel /
   tilt-rel / center / sweep commands).
 

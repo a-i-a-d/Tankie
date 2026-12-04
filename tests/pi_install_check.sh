@@ -13,6 +13,9 @@
 #   6. the AI brain unit/installer (#191): paths, package source, exec bits,
 #      and a dry run of setup-brain.sh against a temp DESTDIR.
 #
+# Pi UI (issue #197): unit directives, installer exec bit (disk and git
+#      index), package entry point, config-only-if-absent, pip only in the venv.
+#
 # Fails (exit 1) on any violation.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
@@ -207,4 +210,78 @@ ok "setup.sh calls setup-brain.sh and forwards --reset-config"
 bash tests/pi_brain_install_dryrun.sh || fail "AI brain installer dry run failed"
 ok "setup-brain.sh dry run (two runs, temp DESTDIR) passed"
 
-echo "[pi_install_check] all checks passed (issues #53, #191)"
+# --- 7. Pi UI (issue #197): unit, installer, package, config -----------------
+UI_UNIT_FILE=raspberry_pi/ui/tankie-ui.service
+UI_SETUP=raspberry_pi/ui/setup-ui.sh
+UI_PKG=raspberry_pi/ui
+for directive in \
+    '^User=pi$' \
+    '^Restart=always$' \
+    '^After=.*tankie-serial\.service' \
+    '^Wants=tankie-serial\.service' \
+    '^Environment=TANKIE_UI_CONFIG=/etc/tankie/ui\.yaml$' \
+    '^ExecStart=/usr/local/lib/tankie/ui-venv/bin/python -m ui$'; do
+  grep -qE "${directive}" "${UI_UNIT_FILE}" \
+    || fail "tankie-ui.service is missing directive matching: ${directive}"
+done
+ok "tankie-ui.service has the required unit directives"
+
+[ -x "${UI_SETUP}" ] || fail "${UI_SETUP} must be executable on disk (chmod +x)"
+ok "setup-ui.sh is executable on disk"
+
+# Git records the mode too: a checkout without the exec bit in the index
+# would install a non-executable installer. Skipped outside a git checkout
+# and while the file is still untracked.
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  ls_line="$(git ls-files -s -- "${UI_SETUP}")"
+  if [ -n "${ls_line}" ]; then
+    case "${ls_line}" in
+      100755\ *) ok "setup-ui.sh is mode 100755 in the git index" ;;
+      *) fail "setup-ui.sh must be mode 100755 in git (got: ${ls_line%% *})" ;;
+    esac
+  else
+    echo "[pi_install_check] SKIP: ${UI_SETUP} is not tracked by git yet (index mode not checked)"
+  fi
+fi
+
+[ -f "${UI_PKG}/__main__.py" ] || fail "${UI_PKG}/__main__.py must exist (python3 -m ui)"
+ok "the UI package has __main__.py"
+
+# The Pi installs requirements.txt only: every line pinned with ==, and no
+# test-only package in it. requirements-test.txt must include it.
+UI_REQ=raspberry_pi/ui/requirements.txt
+UI_REQ_TEST=raspberry_pi/ui/requirements-test.txt
+unpinned="$(grep -vE '^[[:space:]]*(#|$)' "${UI_REQ}" | grep -v '==' || true)"
+[ -z "${unpinned}" ] || fail "requirements.txt has unpinned lines: ${unpinned}"
+if grep -qiE '^(pytest|httpx)==' "${UI_REQ}"; then
+  fail "requirements.txt must not contain test-only packages (pytest, httpx)"
+fi
+grep -qE '^-r requirements\.txt' "${UI_REQ_TEST}" \
+  || fail "requirements-test.txt must include requirements.txt (-r requirements.txt)"
+ok "UI requirements: runtime file fully pinned, test file extends it"
+
+# The config is written only when absent: the install must be guarded by a
+# file-existence test on ${UI_CONF}, and never written unconditionally.
+UI_CONF=/etc/tankie/ui.yaml
+# shellcheck disable=SC2016  # literal patterns: ${UI_CONF} is matched as text
+grep -q 'if \[ ! -f "${UI_CONF}" \]' "${UI_SETUP}" \
+  || fail "setup-ui.sh must install ${UI_CONF} only when it is absent"
+# Exactly one statement writes the config, and it sits inside that guard.
+writes="$(grep -cE '^[[:space:]]*install .*"\$\{UI_CONF\}"' "${UI_SETUP}" || true)"
+[ "${writes}" -eq 1 ] || fail "setup-ui.sh must write ${UI_CONF} in exactly one guarded place (found ${writes})"
+# shellcheck disable=SC2016
+guard_line="$(grep -n 'if \[ ! -f "${UI_CONF}" \]' "${UI_SETUP}" | head -1 | cut -d: -f1)"
+write_line="$(grep -nE '^[[:space:]]*install .*"\$\{UI_CONF\}"' "${UI_SETUP}" | head -1 | cut -d: -f1)"
+[ "${write_line}" -gt "${guard_line}" ] || fail "setup-ui.sh writes ${UI_CONF} before the absent check"
+ok "setup-ui.sh installs /etc/tankie/ui.yaml only when absent"
+
+# No pip outside the UI venv: every pip call must go through ${UI_VENV}/bin/pip.
+# Command position only: start of line, or after ; & | ( — so message text is ignored.
+pip_calls="$(grep -nE '(^|[;&|(])[[:space:]]*(sudo[[:space:]]+)?pip3?[[:space:]]' "${UI_SETUP}" \
+  | grep -vE '^[0-9]+:[[:space:]]*#' | grep -v 'bin/pip' || true)"
+if [ -n "${pip_calls}" ]; then
+  fail "setup-ui.sh calls pip outside the venv (PEP 668): ${pip_calls}"
+fi
+ok "setup-ui.sh uses pip only inside the venv"
+
+echo "[pi_install_check] all checks passed (issues #53, #191, #197)"

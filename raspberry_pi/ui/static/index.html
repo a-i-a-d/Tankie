@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tankie</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Tankie</h1>
+    <nav class="tabs" role="tablist">
+      <button type="button" role="tab" id="tab-control" aria-controls="panel-control" aria-selected="true" data-tab="control">Control</button>
+      <button type="button" role="tab" id="tab-config" aria-controls="panel-config" aria-selected="false" data-tab="config">Config</button>
+    </nav>
+  </header>
+
+  <main>
+    <section role="tabpanel" id="panel-control" aria-labelledby="tab-control" class="panel">
+      <p class="placeholder">Control arrives in a later step (issue #198).</p>
+      <div class="status">
+        <div class="status-head">
+          <span>Bridge state</span>
+          <button type="button" id="state-refresh">Refresh</button>
+        </div>
+        <pre id="state-output" aria-live="polite">loading…</pre>
+      </div>
+    </section>
+
+    <section role="tabpanel" id="panel-config" aria-labelledby="tab-config" class="panel" hidden>
+      <p class="placeholder">Config arrives in a later step (issue #199).</p>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
