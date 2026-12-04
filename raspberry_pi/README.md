@@ -172,6 +172,40 @@ journalctl -u tankie-ui -f
 **Run from a checkout (dev):** `cd raspberry_pi && python3 -m ui --config conf/ui.yaml`
 (needs `pip install -r ui/requirements-test.txt`; on Raspberry Pi OS the default index is piwheels, which provides the binary wheels). Tests: `bash tests/run_ui_tests.sh`.
 
+## Serial bridge service (issue #194)
+
+`tankie-serial.service` runs `serial_bridge/bridge.py`, the only path to the ESP8266
+motor controller. It is `Type=notify` with `WatchdogSec=5` and `Restart=always`.
+
+- **Start-up:** the bridge sends `READY=1` only after the serial port is open and the
+  Unix socket (`/run/tankie/bridge.sock`) is listening. `systemctl start` waits for
+  that signal.
+- **Watchdog:** the bridge's writer loop (the 250 ms keep-alive and the command
+  timeout) sends `WATCHDOG=1` at most every 2.5 s, half of `WatchdogSec`. It sends a
+  ping only while the bridge is healthy: the reader and socket threads are alive and
+  the writer loop is not stuck. If one of these fails, the pings stop, and systemd
+  restarts the bridge after 5 s of silence.
+- **Shutdown:** `systemctl stop` sends SIGTERM. The bridge sends `STOPPING=1`, a
+  final `stop` to the ESP and removes its socket file.
+- **Restart and motors:** during a restart no keep-alive reaches the ESP, so its
+  1 s serial watchdog stops the motors. This is intended: a bridge that cannot
+  keep the link alive must not drive. A restart takes about `RestartSec` (2 s) plus
+  start-up time. The bridge removes a stale socket file itself, so no manual cleanup
+  is needed. Check the restarts with the commands below.
+- **Logs:** a watchdog restart is logged by systemd as `Watchdog timeout (limit 5s)!`,
+  followed by the restart. The bridge's own log lines are in `journalctl`.
+
+```bash
+systemctl status tankie-serial              # state and the last start/stop times
+journalctl -u tankie-serial -f              # live logs
+journalctl -u tankie-serial -n 100          # last 100 lines
+journalctl -u tankie-serial | grep -i "watchdog\|Stopping\|Started"   # watchdog restarts
+sudo systemctl restart tankie-serial        # restart (the motors stop until the link is back)
+```
+
+Keep `keepalive_ms` well below `WatchdogSec / 2` (2500 ms). The watchdog pings from the
+writer loop, so a longer keep-alive period would make the pings late.
+
 ## WiFi watchdog
 
 The Pi Zero 2 W's on-board WiFi (`wlan0`, BCM43430B0 / `brcmfmac`) has a
