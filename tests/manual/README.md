@@ -94,17 +94,23 @@ on is not passing.
 
 The bridge only lets the CLI source (`src: cli`, the default for these
 actions) drive when **maintenance mode is on** and the matching mode is
-**human**. The AI-source tests need **drive mode `ai`**. Without this setup
-the bridge replies `{"ok": false, "code": "mode", ...}` and the test fails on
-its `reply.ok` check; that is the gate working, not a bridge fault.
+**human**. The AI-source tests need **drive mode `ai`** (and camera mode `ai`
+where they move the camera). Without this setup the bridge replies
+`{"ok": false, "code": "mode", ...}` and the test fails on its `reply.ok`
+check; that is the gate working, not a bridge fault.
 
 | Specs | Source | Needs |
 |-------|--------|-------|
 | bridge S2-01, S2-02, S2-05 to S2-09, soak S7-03 setup `stop` | `cli` | maintenance on; drive and camera mode human |
 | bridge S2-03, S2-04, S2-10, soak S7-03 | `ai` | drive mode `ai` (setup switches it with `control`, src ui) |
+| ai_control S5-04 to S5-07, soak S7-05 (drive/camera instructions) | `ai` | drive and camera mode `ai`, set by setup steps with `layer: bridge` |
+| brain S6-17 (`fakes: false`, the live brain) | `brain` | drive and camera mode `ai`, same setup |
 
-Every AI test ends with a **kill switch** teardown (`stop` from `ui`), which
-stops the tank and puts drive mode back to human. Human drives are stopped by
+The AI-source specs set these modes in `setup` and end with a **kill switch**
+teardown (`{layer: bridge, cmd: stop, src: ui}`), which stops the tank and puts
+drive mode back to human. Specs with `fakes: true` (brain) use a fake bridge
+and need no setup. A stop with maintenance on, from `cli`, is also the kill
+switch in ai mode. Human drives are stopped by
 the bridge 500 ms after the last refresh, so a single `cli` drive only moves
 briefly (S2-02).
 
@@ -127,6 +133,14 @@ done, so the CLI gate is closed again. The bridge log (`journalctl -u
 tankie-serial`) shows each rejected command as `rejected: ...`.
 
 ### Safety
+
+* Setup and teardown steps go to the case's layer adapter. A step can name
+  its own layer with `layer:`, e.g. `{layer: bridge, cmd: control, drive: ai,
+  src: ui}` under a brain or ai_control case.
+* The Ctrl-C emergency stop sends `{"cmd": "stop", "src": "ui"}` to the bridge
+  and prints the reply. It is accepted in both modes, and in ai mode it is the
+  kill switch. If the bridge does not confirm it, the run prints
+  `EMERGENCY STOP NOT CONFIRMED`: stop the tank by hand.
 
 * `--i-confirm-tank-is-clear` is **required** before any motion test (safety
   `med`/`high`) runs.

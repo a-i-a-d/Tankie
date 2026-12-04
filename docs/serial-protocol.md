@@ -190,11 +190,13 @@ the drive and one for the camera, each `ai` or `human`:
 - **Only `src: ui` may switch modes**: `control` and `maintenance`. Every
   drive-mode change stops the tank and clears the active drive. A camera-only
   change writes no stop.
-- **Kill switch:** a `stop` from `ui` while drive mode is `ai` stops the tank,
-  switches drive mode to `human` and clears the active drive. The reply carries
-  the new `control`. The camera mode is unchanged.
+- **Kill switch:** a `stop` while drive mode is `ai`, from `ui` or from `cli`
+  with maintenance on, stops the tank, switches drive mode to `human` and clears
+  the active drive. The reply carries the new `control`. The camera mode is
+  unchanged. A `cli` stop without maintenance is rejected.
 - `stop` from an AI source is accepted in `ai` mode and rejected in `human` mode
-  (no automated stops in human mode). `stop` from `cli` needs maintenance mode.
+  (no automated stops in human mode). `stop` from `cli` needs maintenance mode;
+  in `ai` mode it is the kill switch (see above).
 - `state` is always allowed. `set_wifi`, `get_wifi` and `reboot` are allowed from
   `ui`, or from `cli` with maintenance on, never from AI sources. `watchdog-test`
   is allowed only from `cli` with maintenance on.

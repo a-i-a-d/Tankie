@@ -29,3 +29,5 @@ display). `ai_control.json` may contain any subset of the keys above.
 ## Transport (issue #33)
 
 `ai_control.py` drives the tank **via the Pi serial bridge** (`raspberry_pi/serial_bridge/`), not the ESP8266's WebSocket: commands go to the bridge daemon over the Unix socket (`/run/tankie/bridge.sock`, one JSON line in → one JSON line out) and tank state is read from the bridge state store (`/var/lib/tankie/state.json`). The bridge owns the 250 ms drive keep-alive that re-arms the ESP watchdog. Both paths are overridable via `TANKIE_BRIDGE_SOCK` / `TANKIE_STATE_FILE` for testing.
+
+**Modes (issue #193):** the bridge only accepts `src: ai` drive and camera commands while the drive and camera modes are `ai` (`control_start` in `serial_bridge.yaml`, or the UI later). Otherwise it replies `{"ok": false, "code": "mode"}`, and the client reports that as an error. A stop while drive mode is `ai` is the kill switch (drive goes back to human).

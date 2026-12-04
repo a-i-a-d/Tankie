@@ -61,8 +61,9 @@ command_timeout_ms_human: 500
 # The modes and maintenance can be changed at runtime by the UI (socket
 # commands `control` and `maintenance`). Until the Pi UI exists (#198), change
 # them here and restart the bridge. Every drive-mode change stops the tank.
-# A stop from the UI while drive mode is ai is the kill switch: it stops the
-# tank and switches drive mode to human.
+# A stop while drive mode is ai is the kill switch: it stops the tank and
+# switches drive mode to human. It comes from the UI, or from the CLI while
+# maintenance mode is on. A CLI stop without maintenance is rejected.
 #
 # The automatic failsafes (command timeouts above, the ESP 1 s serial
 # watchdog) stay active in both modes.

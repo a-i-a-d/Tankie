@@ -29,7 +29,7 @@
   layer: bridge
   title: "drive via socket"
   safety: med
-  setup: [{cmd: stop}]
+  setup: [{cmd: stop, src: ui}]
   # Sub-limit speed (30 <= 40), so it is safe even though src cli is not
   # clamped by auto_profile. The AI clamp itself is S2-03. Issue #193: a
   # human drive is stopped by the bridge 500 ms after its last refresh
@@ -42,7 +42,7 @@
         eq: true
       - path: state.last_command.speed
         eq: 30
-  teardown: [{cmd: stop}]
+  teardown: [{cmd: stop, src: ui}]
 
 - id: S2-03
   layer: bridge
@@ -53,7 +53,7 @@
   # Issue #193: an AI drive needs drive mode ai. Setup switches it (src ui);
   # teardown is the kill switch (stop from ui), which also puts drive mode back
   # to human.
-  setup: [{cmd: stop}, {cmd: control, drive: ai, src: ui}]
+  setup: [{cmd: stop, src: ui}, {cmd: control, drive: ai, src: ui}]
   action: {cmd: drive, speed: 200, steer: 0, settle_s: 2, src: ai}
   observe:
     expected: "Tests the AI speed limit: a speed of 200 from an AI source (src ai) is clamped to the auto_profile max_speed (40). The reply carries a clamped value and the tank moves slowly. If the tank moves at full speed, the AI clamp is not applied: stop it at once. If the reply is code mode, drive mode is not ai (see the README setup)."
@@ -69,7 +69,7 @@
   # Issue #193: this is an AI drive (src ai, drive mode ai). A human drive is
   # stopped 500 ms after its last refresh, so it cannot test this. The AI
   # command timeout (5 s) is longer than the 3 s settle window.
-  setup: [{cmd: stop}, {cmd: control, drive: ai, src: ui}]
+  setup: [{cmd: stop, src: ui}, {cmd: control, drive: ai, src: ui}]
   action: {cmd: drive, speed: 40, steer: 0, settle_s: 3, src: ai}
   observe:
     expected: "After issuing one AI drive, the tank KEEPS moving for the settle window (the bridge re-arms the ESP watchdog every 250 ms)."
@@ -137,7 +137,7 @@
   safety: med
   # Issue #193: this is the AI timeout (command_timeout_ms, 5 s), so it is an
   # AI drive (src ai, drive mode ai). A human drive uses the 500 ms human timeout.
-  setup: [{cmd: stop}, {cmd: control, drive: ai, src: ui}]
+  setup: [{cmd: stop, src: ui}, {cmd: control, drive: ai, src: ui}]
   action: {cmd: drive, speed: 40, steer: 0, settle_s: 1, src: ai}
   observe:
     expected: >

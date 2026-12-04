@@ -184,8 +184,8 @@ for name, (cmd, expect_wire) in CMDS.items():
     for mode in ("ai", "human"):
         for maint in (False, True):
             for src in ("brain", "ai", "ui", "cli"):
-                if name == "stop" and mode == "ai" and src == "ui":
-                    continue  # the kill switch: tested in C4
+                if name == "stop" and mode == "ai" and (src == "ui" or (src == "cli" and maint)):
+                    continue  # the kill switch (ui, or cli with maintenance): tested in C4
                 b = make_bridge(control_start={"drive": mode, "camera": mode},
                                 maintenance_start=maint)
                 res = b._dispatch(dict(cmd, src=src))
@@ -269,6 +269,37 @@ check(is_mode_reject(res) and b.sent == [],
       "next brain drive is rejected, nothing written: %r %r" % (res, b.sent))
 res = b._dispatch({"cmd": "pan", "angle": 45, "src": "brain"})
 check(res.get("ok") is True, "camera stays ai: brain pan still accepted: %r" % res)
+
+# --- C4b: cli stop is the kill switch with maintenance on -------------------
+print("C4b: cli stop in ai mode: kill switch with maintenance on, rejected without")
+b = make_bridge(control_start={"drive": "ai", "camera": "ai"}, maintenance_start=True)
+b._dispatch({"cmd": "drive", "speed": 30, "steer": 0, "src": "brain"})
+b.sent.clear()
+res = b._dispatch({"cmd": "stop", "src": "cli"})
+check(res.get("ok") is True, "cli stop with maintenance (ai mode) replies ok: %r" % res)
+check(res.get("control") == {"drive": "human", "camera": "ai"},
+      "cli kill switch: drive human, camera unchanged: %r" % res.get("control"))
+check(b.sent and wire(b.sent[-1]) == {"cmd": "stop"},
+      "cli kill switch writes stop: %r" % b.sent)
+with b._active_drive_lock:
+    check(b._active_drive is None, "cli kill switch clears the active drive")
+check(b.state.read().get("last_command") == {"cmd": "stop"},
+      "accepted kill switch sets last_command")
+b.sent.clear()
+res = b._dispatch({"cmd": "drive", "speed": 30, "steer": 0, "src": "brain"})
+check(is_mode_reject(res) and b.sent == [], "brain drive after the cli kill switch: rejected")
+
+b = make_bridge(control_start={"drive": "ai", "camera": "ai"}, maintenance_start=False)
+b._dispatch({"cmd": "drive", "speed": 30, "steer": 0, "src": "brain"})
+b.sent.clear()
+before = b.state.read().get("last_command")
+res = b._dispatch({"cmd": "stop", "src": "cli"})
+check(is_mode_reject(res) and b.sent == [] and b._control["drive"] == "ai",
+      "cli stop without maintenance (ai mode): rejected, nothing written, mode kept: %r" % res)
+check(b.state.read().get("last_command") == before,
+      "rejected cli stop does not touch last_command")
+with b._active_drive_lock:
+    check(b._active_drive is not None, "rejected cli stop keeps the AI drive")
 
 # --- C5: AI stop in human mode is rejected ------------------------------------
 print("C5: AI stop: accepted in ai mode, rejected in human mode")
@@ -506,6 +537,55 @@ for _ in range(10):
     b._dispatch({"cmd": "drive", "speed": 30, "steer": 0, "src": "brain"})
 infos = [r for r in logcap.records if r.levelno == logging.INFO and "rejected" in r.getMessage()]
 check(1 <= len(infos) <= 2, "10 rejected drives log %d info line(s)" % len(infos))
+
+# --- C12: state.json matches the in-memory mode even when the write raises ----
+print("C12: a failed stop write still publishes the new control state")
+
+
+def state_file_of(bridge):
+    import json
+    with open(bridge.cfg["state_file"]) as f:
+        return json.load(f)
+
+
+def raising_send(obj):
+    raise OSError("serial write failed (C12)")
+
+
+b = make_bridge(control_start={"drive": "ai", "camera": "ai"}, maintenance_start=True)
+b._dispatch({"cmd": "drive", "speed": 30, "steer": 0, "src": "brain"})
+b._send_line = raising_send
+raised = None
+try:
+    b._dispatch({"cmd": "control", "drive": "human", "src": "ui"})
+except OSError as e:
+    raised = e
+check(raised is not None, "control drive=human: the write error propagates")
+check(b._control["drive"] == "human", "in-memory drive mode is human")
+check(state_file_of(b).get("control", {}).get("drive") == "human",
+      "state.json shows drive human after the failed write: %r" % state_file_of(b).get("control"))
+
+b = make_bridge(control_start={"drive": "ai", "camera": "ai"}, maintenance_start=False)
+b._dispatch({"cmd": "drive", "speed": 30, "steer": 0, "src": "brain"})
+b._send_line = raising_send
+raised = None
+try:
+    b._dispatch({"cmd": "stop", "src": "ui"})  # kill switch
+except OSError as e:
+    raised = e
+check(raised is not None, "kill switch: the write error propagates")
+check(state_file_of(b).get("control") == {"drive": "human", "camera": "ai"},
+      "kill switch: state.json shows drive human, camera ai: %r" % state_file_of(b).get("control"))
+
+b = make_bridge(control_start={"drive": "human", "camera": "human"}, maintenance_start=True)
+b._dispatch({"cmd": "drive", "speed": 30, "steer": 0, "src": "cli"})
+b._send_line = raising_send
+try:
+    b._dispatch({"cmd": "maintenance", "enabled": False, "src": "ui"})
+except OSError:
+    pass
+check(state_file_of(b).get("maintenance") is False,
+      "maintenance off with a failed stop write: state.json shows maintenance false")
 
 # --- state is always allowed --------------------------------------------------
 print("C11: state is allowed from every source")

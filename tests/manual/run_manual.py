@@ -195,10 +195,19 @@ def run_one(case: Mapping[str, Any], cfg: Mapping[str, Any], dry_run: bool) -> D
 
     adapter = _adapter_for(layer, cfg)
 
+    def _step(step):
+        # A setup/teardown step may name its own layer (e.g. `layer: bridge`
+        # for a mode switch under a brain or ai_control case, issue #193).
+        # Without it the step goes to the case's adapter.
+        step = dict(step)
+        step_layer = step.pop("layer", None)
+        step_adapter = _adapter_for(step_layer, cfg) if step_layer else adapter
+        return step_adapter.run(step)
+
     # setup (best-effort, e.g. stop before a motion test)
     for step in (case.get("setup") or []):
         try:
-            adapter.run(step)
+            _step(step)
         except Exception:  # noqa: BLE001 - setup is best-effort
             pass
 
@@ -228,7 +237,7 @@ def run_one(case: Mapping[str, Any], cfg: Mapping[str, Any], dry_run: bool) -> D
     # teardown (best-effort, e.g. stop after a motion test)
     for step in (case.get("teardown") or []):
         try:
-            adapter.run(step)
+            _step(step)
         except Exception:  # noqa: BLE001
             pass
 
@@ -547,9 +556,19 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except KeyboardInterrupt:
         print("\ninterrupted — sending stop to the tank…")
+        # src ui: accepted in human mode, and in ai mode it is the kill switch
+        # (drive mode goes to human). A cli stop would be rejected unless
+        # maintenance mode is on (issue #193).
+        _confirmed = False
+        _reply = {}
         try:
             _stop_cfg = {"socket_path": os.environ.get("TANKIE_BRIDGE_SOCK", "/run/tankie/bridge.sock")}
-            _adapter_for("bridge", _stop_cfg).run({"cmd": "stop"})
-        except Exception:  # noqa: BLE001
-            pass
+            _reply = _adapter_for("bridge", _stop_cfg).run({"cmd": "stop", "src": "ui"}).get("reply", {})
+            _confirmed = _reply.get("ok") is True
+            print(f"bridge reply to the emergency stop: {_reply}")
+        except Exception as _exc:  # noqa: BLE001
+            _reply = {"ok": False, "error": f"{type(_exc).__name__}: {_exc}"}
+        if not _confirmed:
+            print("!!! EMERGENCY STOP NOT CONFIRMED by the bridge: "
+                  f"{_reply.get('error', _reply)}. STOP THE TANK BY HAND NOW.")
         raise

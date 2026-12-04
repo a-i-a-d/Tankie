@@ -40,6 +40,13 @@ what). The AI drives the tank **through the Pi serial bridge** (see
   `auto_profile`. `ai_control.py` also pre-clamps with its own `AUTO_PROFILE`
   mirror. The web UI talks to the ESP WebSocket directly and is not clamped.
   See [serial-protocol.md](serial-protocol.md#bridge-socket-src-tag-issue-192).
+- **Control modes (issue #193):** the bridge accepts AI-source commands only
+  while the matching mode is `ai`. `ai_control.py` (`src: ai`) needs drive and
+  camera mode `ai`, and the brain (`src: brain`) needs drive mode `ai` too. The
+  brain's commands are rejected (`code: "mode"`) in human mode until #195 makes
+  it honour the modes. The UI switches the mode (`control` command); a stop
+  while drive mode is `ai` is the kill switch and switches drive back to human.
+  See [serial-protocol.md](serial-protocol.md#bridge-socket-control-modes-maintenance-kill-switch-issue-193).
 - **Pan/tilt:** the firmware clamps `pan`/`tilt` values to the 0–180 servo
   range; the AI tools already use relative moves (`up`/`down`/`left`/`right`/
   `center`) around the 90-degree center position.

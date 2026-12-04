@@ -234,6 +234,8 @@
   layer: brain
   title: "LIVE full-brain on-tank (reflex + deliberation + real bridge/camera/LocalAI)"
   safety: med
+  setup: [{layer: bridge, cmd: stop, src: ui}, {layer: bridge, cmd: control, drive: ai, camera: ai, src: ui}]
+  teardown: [{layer: bridge, cmd: stop, src: ui}]
   action: {mode: full, fakes: false, task: "Drive forward slowly, then stop.", duration_s: 20}
   observe:
     expected: "With the real components (bridge socket + camera + LocalAI), set a task and watch the brain: the deliberation loop proposes an action, the reflex loop is the sole bridge writer, and the tank moves (clamped to the AI profile) then stops. This is the end-to-end Phase 2 integration check."

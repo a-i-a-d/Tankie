@@ -39,7 +39,8 @@ Client side (Unix socket, one JSON object per line; issue #193):
   Drive mode "ai": only brain/ai may drive and stop (the owner rule).
   Drive mode "human": only ui, and cli while maintenance is on.
   Camera commands (pan, tilt, ...) follow the camera mode the same way.
-  ui stop while drive mode is ai is the kill switch: stop + drive mode human.
+  A stop while drive mode is ai is the kill switch: stop + drive mode human.
+  It comes from ui, or from cli while maintenance is on.
   A rejected command replies {"ok":false,"error":"...","code":"mode"} and
   writes nothing to the ESP. See docs/serial-protocol.md.
   ESP → Pi:   {"type":"hello","proto":1,"fw":"v0.1-serial"}
@@ -470,13 +471,21 @@ class Bridge:
         and one stop is written under the same lock, so no keep-alive and no
         drive can be written after it. The ack is awaited after the lock is
         released. Returns the ack result, or None when no stop was needed.
+
+        The control state is published in a finally, so state.json matches the
+        in-memory mode even when the stop write raises.
         """
+        sent = None
         with self._cmd_waiter("stop") as (cid, waiter):
-            with self._active_drive_lock:
-                if not change():
-                    return None
-                self._active_drive = None
-                sent = self._send_line({"cmd": "stop", "id": cid})
+            try:
+                with self._active_drive_lock:
+                    if change():
+                        self._active_drive = None
+                        sent = self._send_line({"cmd": "stop", "id": cid})
+            finally:
+                self._publish_control()
+            if sent is None:
+                return None
             return self._ack_result("stop", sent, waiter)
 
     # -- autonomous drive profile (issue #31) --------------------------------
@@ -1098,25 +1107,34 @@ class Bridge:
 
         elif c == "stop":
             # Issue #193: three cases under _active_drive_lock.
-            #   * ui while drive mode is ai: the KILL SWITCH. Drive mode goes to
-            #     human, the active drive is cleared, stop is written.
+            #   * the kill switch: drive mode is ai and src is ui, or cli with
+            #     maintenance on. Drive mode goes to human, the active drive is
+            #     cleared, stop is written.
             #   * any other source that owns drive (ai sources in ai mode;
             #     ui, or cli with maintenance, in human mode): accepted as before.
             #   * everyone else (AI sources in human mode, cli without
             #     maintenance, cli in ai mode): rejected.
             kill = False
+            sent = None
             with self._cmd_waiter("stop") as (cid, waiter):
-                with self._active_drive_lock:
-                    if src == "ui" and self._control["drive"] == "ai":
-                        kill = True
-                        self._control["drive"] = "human"
-                    else:
+                try:
+                    with self._active_drive_lock:
                         with self._mode_lock:
-                            denial = self._mode_denial_locked("drive", src, "stop")
+                            kill = self._control["drive"] == "ai" and (
+                                src == "ui" or (src == "cli" and self._maintenance))
+                            denial = (None if kill
+                                      else self._mode_denial_locked("drive", src, "stop"))
                         if denial is not None:
                             return denial
-                    self._active_drive = None
-                    sent = self._send_line({"cmd": "stop", "id": cid})
+                        if kill:
+                            self._control["drive"] = "human"
+                        self._active_drive = None
+                        sent = self._send_line({"cmd": "stop", "id": cid})
+                finally:
+                    # The mode may already have changed when the write raised:
+                    # state.json must match the in-memory mode in every case.
+                    if kill:
+                        self._publish_control()
                 result = self._ack_result("stop", sent, waiter)
             # An explicit stop means the client is engaged — clear any prior
             # command-timeout flag so state reflects "client present" now.
@@ -1124,7 +1142,7 @@ class Bridge:
             if kill:
                 # Reply carries the new control state even if the ESP ack
                 # failed: the drive mode has already changed.
-                log.warning("kill switch: src=ui stopped the tank; drive mode is now human")
+                log.warning("kill switch: src=%s stopped the tank; drive mode is now human", src)
                 result["control"] = self._publish_control()
             return result
 

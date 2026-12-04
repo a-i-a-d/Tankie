@@ -20,12 +20,19 @@
 #   OTA_UPDATE_FILESYSTEM  also OTA the LittleFS data partition (default true)
 #   OTA_UPLOAD_RATE      rate-limit the data-partition upload (default 40k; issue #133)
 #   OTA_RETRY_COUNT      data-partition upload attempts before failing (default 3; issue #133)
-#   BRIDGE_SOCK          serial-bridge socket (fallback reboot path; issue #133)
+#   BRIDGE_SOCK          serial-bridge socket (fallback reboot path; issue #133).
+#                        The bridge refuses this reboot (code "mode") unless its
+#                        maintenance mode is on (issue #193): set
+#                        maintenance_start: true in /etc/tankie/serial_bridge.yaml
+#                        and restart the bridge (tankie-serial), or enable
+#                        maintenance in the Pi UI once #198 lands.
 #   TANKIE_SERIAL_PORT   ESP UART for the reboot command (default /dev/ttyS0; issue #133)
 #   OTA_REBOOT_TIMEOUT     seconds to wait for the device to reboot back
 #   OTA_RETRY_COUNT      data-partition upload attempts before failing (default 3, issue #133)
 #   BRIDGE_SOCK          serial-bridge socket used to preserve the saved WiFi
-#                        across a retry-reboot (default /run/tankie/bridge.sock, issue #133)
+#                        across a retry-reboot (default /run/tankie/bridge.sock, issue #133).
+#                        The reboot fallback needs the bridge's maintenance mode
+#                        on (issue #193); see the note above BRIDGE_SOCK.
 #
 # Usage:
 #   bash flash_ota.sh                    # firmware + (default) data partition
@@ -250,19 +257,48 @@ reboot_device_preserve_wifi() {
     fi
   fi
 
-  # 2) Fallback: the serial-bridge socket.
+  # 2) Fallback: the serial-bridge socket. The bridge answers with one JSON
+  # line; only ok:true counts as sent (issue #193: the bridge rejects a cli
+  # reboot with code "mode" unless its maintenance mode is on).
   if [ "${rebooted}" = "false" ] && [ -S "${BRIDGE_SOCK}" ]; then
-    if python3 - "${BRIDGE_SOCK}" <<'PY' 2>/dev/null
+    if bridge_msg="$(python3 - "${BRIDGE_SOCK}" <<'PY'
 import json, socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(5); s.connect(sys.argv[1])
-s.sendall(b'{"cmd":"reboot","src":"cli"}\n')
-try: s.recv(4096)
-except Exception: pass
+MODE_HINT = ("the bridge's maintenance mode must be on: set maintenance_start: true "
+             "in /etc/tankie/serial_bridge.yaml and restart the bridge (tankie-serial), "
+             "or enable maintenance in the Pi UI once #198 lands")
+try:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(5)
+    s.connect(sys.argv[1])
+    s.sendall(b'{"cmd":"reboot","src":"cli"}\n')
+    data = b""
+    while b"\n" not in data:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    s.close()
+    text = data.decode(errors="replace").strip()
+    if not text:
+        raise ValueError("empty reply")
+    reply = json.loads(text)
+except Exception as exc:  # no reply, bad reply or a dead socket
+    print(f"no usable reply from the bridge ({type(exc).__name__}: {exc})")
+    sys.exit(1)
+if isinstance(reply, dict) and reply.get("ok") is True:
+    sys.exit(0)
+err = reply.get("error", reply) if isinstance(reply, dict) else reply
+if isinstance(reply, dict) and reply.get("code") == "mode":
+    print(f"refused (code mode): {err}; {MODE_HINT}")
+else:
+    print(f"refused: {err}")
+sys.exit(1)
 PY
-    then
-      log "reboot command sent via the bridge socket"
+)"; then
+      log "reboot command sent via the bridge socket (bridge ok:true)"
       rebooted=true
+    else
+      warn "bridge did not confirm the reboot: ${bridge_msg}"
     fi
   fi
 
