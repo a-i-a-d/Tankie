@@ -28,6 +28,10 @@ Protocol (NDJSON, one object per line, 921600 8N1):
                {"cmd":"reboot"}
                 (issue #56: push WiFi config over the serial link, query it,
                  or reboot the ESP on demand)
+                (issue #178: set_wifi is acked by the ESP like drive. The
+                 reply is ok:true once the ESP acks the config, or ok:false
+                 with the ESP's code and field. ssid and pass go out as raw
+                 UTF-8; control characters and over-long lines are refused.)
                {"cmd":"set_ota_auth","user":"Tankie","password":"...","id":5}
                 (issue #201: the OTA login; acked by the ESP, no reboot)
 
@@ -174,8 +178,9 @@ EXPECTED_PROTO = 2
 CONTROL_MODES = ("ai", "human")
 # Socket commands that only the UI, or cli with maintenance mode on, may send
 # (never AI sources): network setup and reboot of the ESP.
-# set_ota_auth (issue #201) is also admin: it is handled by _set_ota_auth(),
-# which waits for the ESP ack outside _mode_lock.
+# set_wifi (issue #178) and set_ota_auth (issue #201) are also admin: they are
+# handled by _set_wifi() / _set_ota_auth(), which wait for the ESP ack outside
+# _mode_lock.
 ADMIN_CMDS = ("set_wifi", "get_wifi", "reboot", "set_ota_auth")
 # Camera commands: gated by the camera mode.
 CAMERA_CMDS = ("pan", "tilt", "pan-rel", "tilt-rel", "center", "sweep")
@@ -184,6 +189,32 @@ CAMERA_CMDS = ("pan", "tilt", "pan-rel", "tilt-rel", "center", "sweep")
 def _printable_ascii(text):
     """True when every character is printable ASCII (0x20..0x7e). Issue #201."""
     return all(0x20 <= ord(ch) <= 0x7E for ch in text)
+
+
+# Issue #178: the firmware reads one line into a 256-byte buffer, so a line
+# (without its newline) may hold at most 255 bytes.
+ESP_LINE_MAX = 255
+
+
+def _wire_line(obj):
+    """Encode one NDJSON command line (no newline) as UTF-8 bytes.
+
+    Non-ASCII characters go out as raw UTF-8, not as \\uXXXX escapes: the
+    firmware's jsonGetString() copies bytes as they come and does not decode
+    \\uXXXX, so an escaped SSID would be stored as "uXXXX" (issue #178). Only
+    set_wifi can carry non-ASCII; the other commands are ASCII anyway.
+    """
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _wifi_text_problem(value):
+    """Return None if value may go to the ESP as a set_wifi string, else the
+    reason. Control characters (0x00-0x1f, 0x7f) have no escape the firmware
+    can decode, so they are refused. The reason names no value (issue #178).
+    """
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return "must not contain control characters"
+    return None
 
 def parse_control_start(cfg):
     """Validate control_start / maintenance_start (issue #193).
@@ -483,19 +514,19 @@ class Bridge:
         log.info("opened %s @ %d baud", port, self.cfg["baud"])
 
     def _send_line(self, obj):
-        """Write one NDJSON command line to the ESP.
+        """Write one NDJSON command line to the ESP (UTF-8, see _wire_line).
 
         Returns True if the bytes were written (and flushed), False if the
         serial handle is closed/None — in which case the line was silently
         dropped and the caller must not report success (issue #106).
         """
-        line = json.dumps(obj, separators=(",", ":")) + "\n"
+        line = _wire_line(obj) + b"\n"
         with self._serial_lock:
             ser = self._serial
         if ser is None:
             return False
         with self._write_lock:
-            ser.write(line.encode())
+            ser.write(line)
             ser.flush()
         return True
 
@@ -1027,34 +1058,13 @@ class Bridge:
             return self._ack_result(cmd_name, sent, waiter)
 
     def _admin_cmd(self, c, cmd):
-        """set_wifi / get_wifi / reboot (issue #56). Caller holds _mode_lock
-        and has checked the source (issue #193).
+        """get_wifi / reboot (issue #56). Caller holds _mode_lock and has
+        checked the source (issue #193).
 
         These are not acked by the firmware: they keep their fire-and-forget
-        replies. set_wifi and reboot deliberately reboot the ESP.
+        replies. reboot deliberately reboots the ESP. set_wifi is handled by
+        _set_wifi() (issue #178).
         """
-        if c == "set_wifi":
-            # Issue #56: push the WiFi config over the serial link. The ESP
-            # validates + stores it in the EEPROM sector and reboots to apply.
-            # Tolerate the expected link drop (the ESP reboots); the reader
-            # re-establishes on the next hello handshake.
-            payload = {"cmd": "set_wifi"}
-            if cmd.get("reset") is True:
-                payload["reset"] = True
-            else:
-                if not cmd.get("ssid"):
-                    return {"error": "set_wifi requires a non-empty ssid (or reset:true)"}
-                payload["ssid"] = cmd["ssid"]
-                if cmd.get("pass") is not None:
-                    payload["pass"] = cmd["pass"]
-                if cmd.get("ip") is not None:
-                    payload["ip"] = cmd["ip"]
-                if cmd.get("gateway") is not None:
-                    payload["gateway"] = cmd["gateway"]
-            self._send_line(payload)
-            self.state.update(last_command={"cmd": "set_wifi", "reset": cmd.get("reset", False)})
-            return {"ok": True, "note": "config stored — ESP will reboot to apply (link drops briefly)"}
-
         if c == "get_wifi":
             # Issue #56: query the current WiFi state (ssid/mode/ip, no password).
             self._send_line({"cmd": "get_wifi"})
@@ -1067,6 +1077,75 @@ class Bridge:
         self._send_line({"cmd": "reboot"})
         self.state.update(last_command={"cmd": "reboot"})
         return {"ok": True, "note": "ESP will reboot (link drops briefly)"}
+
+    def _wifi_payload(self, cmd):
+        """Build the set_wifi payload from a client command (issue #178).
+
+        Returns (payload, None), or (None, reply) for input the bridge refuses
+        before anything is sent. A reply names the field, never its value.
+        """
+        payload = {"cmd": "set_wifi"}
+        if cmd.get("reset") is True:
+            payload["reset"] = True
+            return payload, None
+        if not cmd.get("ssid"):
+            return None, {"ok": False,
+                          "error": "set_wifi requires a non-empty ssid (or reset:true)"}
+        for field in ("ssid", "pass", "ip", "gateway"):
+            value = cmd.get(field)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                return None, {"ok": False, "code": "range", "field": field,
+                              "error": "set_wifi: %s must be a string" % field}
+            problem = _wifi_text_problem(value)
+            if problem is not None:
+                return None, {"ok": False, "code": "range", "field": field,
+                              "error": "set_wifi: %s %s" % (field, problem)}
+            payload[field] = value
+        return payload, None
+
+    def _set_wifi(self, src, cmd):
+        """set_wifi (issue #56, acked since issue #178): store the WiFi config
+        on the ESP, id-correlated, like set_ota_auth.
+
+        Gated like set_ota_auth: ui, or cli with maintenance mode on. The ESP
+        acks after it has stored the config and before its delayed reboot, so
+        the ack normally arrives before the link drops. A reject (missing,
+        range, overflow) is ok:false with the ESP's code and field. The
+        password is forwarded field by field and is never logged or echoed.
+        The ack is awaited after _mode_lock is released (lock order, issue
+        #193).
+        """
+        payload, refusal = self._wifi_payload(cmd)
+        if refusal is not None:
+            return refusal
+        with self._cmd_waiter("set_wifi") as (cid, waiter):
+            with self._mode_lock:
+                if not (src == "ui" or (src == "cli" and self._maintenance)):
+                    return self._reject(
+                        "set_wifi is not allowed from src=%s (needs ui, or cli with maintenance mode on)"
+                        % src)
+                line = dict(payload, id=cid)
+                if len(_wire_line(line)) > ESP_LINE_MAX:
+                    # The firmware would answer overflow; refuse before sending.
+                    return {"ok": False, "code": "overflow",
+                            "error": "set_wifi: the line is over %d bytes after encoding "
+                                     "(ssid/pass too long)" % ESP_LINE_MAX}
+                sent = self._send_line(line)
+                if sent:
+                    self.state.update(last_command={"cmd": "set_wifi",
+                                                    "reset": payload.get("reset", False)})
+            result = self._ack_result("set_wifi", sent, waiter)
+            with self._ack_lock:
+                reply = waiter["reply"]
+        if result.get("ok"):
+            return {"ok": True, "note": "config stored — ESP will reboot to apply"}
+        if reply is not None and reply.get("error_code") is not None:
+            # The ESP's own rejection: pass its code and field on (no value).
+            return {"ok": False, "error": result.get("error", "ESP rejected set_wifi"),
+                    "code": reply.get("error_code"), "field": reply.get("field")}
+        return result
 
     def _set_ota_auth(self, src, cmd):
         """set_ota_auth (issue #201): send the ESP its OTA login, id-correlated.
@@ -1127,9 +1206,9 @@ class Bridge:
         code=range). On timeout report ok:false so the caller knows the
         command was NOT confirmed.
 
-        Commands that are not acked by the firmware (get_wifi, set_wifi,
-        reboot — the latter two deliberately reboot the ESP) keep their
-        existing fire-and-forget replies and do not come through here.
+        set_wifi and set_ota_auth come through here too (issue #178, #201).
+        Commands that the firmware does not ack (get_wifi, reboot; the reboot
+        is deliberate) keep their fire-and-forget replies and do not.
         """
         if not sent:
             return {"ok": False, "error": "serial link down — command not sent"}
@@ -1319,6 +1398,11 @@ class Bridge:
                             "watchdog-test needs src=cli with maintenance mode on (src=%s)" % src)
                 self._active_drive = None
             return {"ok": True, "note": "keep-alive disabled — the ESP watchdog fires within SERIAL_WATCHDOG_MS only if the last drive was non-zero (start a slow drive first)"}
+
+        elif c == "set_wifi":
+            # Issue #178: acked by the ESP. The same gate as the other admin
+            # commands (checked inside _set_wifi, under _mode_lock).
+            return self._set_wifi(src, cmd)
 
         elif c == "set_ota_auth":
             # Issue #201: the same gate as the other admin commands (checked

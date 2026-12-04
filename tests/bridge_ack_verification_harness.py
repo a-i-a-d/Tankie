@@ -298,15 +298,19 @@ res = b._dispatch({"cmd": "pan", "angle": 199})
 check(res.get("ok") is False, "ok is False: %r" % res)
 check("pan" in res.get("error", ""), "field surfaced: %r" % res)
 
-# --- T14: unacked commands stay fire-and-forget ok:true -----------------------
-print("T14: get_wifi / set_wifi / reboot -> ok:true (unacked by firmware)")
+# --- T14: get_wifi / reboot stay fire-and-forget ok:true; set_wifi is acked --
+print("T14: get_wifi / reboot -> ok:true (unacked by firmware); set_wifi -> acked (issue #178)")
 b = make_bridge()
 with b._serial_lock:
     b._serial = FakeSerial()
 res = b._dispatch({"cmd": "get_wifi"})
 check(res.get("ok") is True, "get_wifi ok: %r" % res)
+with b._serial_lock:
+    b._serial = FakeESP(b)
 res = b._dispatch({"cmd": "set_wifi", "ssid": "tankie-lan", "pass": "hunter2"})
-check(res.get("ok") is True, "set_wifi ok: %r" % res)
+check(res.get("ok") is True, "set_wifi ok (the ESP acks it): %r" % res)
+with b._serial_lock:
+    b._serial = FakeSerial()
 res = b._dispatch({"cmd": "reboot"})
 check(res.get("ok") is True, "reboot ok: %r" % res)
 

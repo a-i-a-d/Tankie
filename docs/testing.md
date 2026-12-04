@@ -77,6 +77,10 @@ sketch in [.github/workflows/tests.yml](../.github/workflows/tests.yml).
   `get_wifi` / `reboot` dispatch (issue #56) with stubbed serial/yaml: each
   command hands the exact NDJSON line to the serial port, `set_wifi` without
   a ssid (and without `reset`) is rejected, and unknown commands still error.
+  `set_wifi` is acked by the ESP (issue #178): an ESP error, a missing ack and a
+  link drop after the ack are all checked; non-ASCII goes out as raw UTF-8;
+  control characters and over-long lines are refused before sending; and the
+  password stays out of the reply, the logs and `state.json`.
 - `tests/wlan0_watchdog_harness.sh` — the Pi WiFi watchdog
   (`raspberry_pi/wlan0-watchdog.sh`) with PATH-shimmed ip/lsmod/rmmod/
   modprobe/systemctl/sleep/reboot: healthy no-op, fresh-load recovery
