@@ -44,7 +44,6 @@ No LocalAI calls, no bridge traffic (out of scope for T3).
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from collections import deque
@@ -154,6 +153,28 @@ class LLHLSSource:
 # ---------------------------------------------------------------------------
 # LL-HLS via plain HTTP (fallback, Q2 option (a))
 # ---------------------------------------------------------------------------
+def _hls_first_variant_uri(master_text: str) -> Optional[str]:
+    """Return the URI of the first variant in an HLS master playlist.
+
+    The tag is ``#EXT-X-STREAM-INF:<attrs>`` (its quoted attributes may hold
+    ``#`` or ``,``, so the attribute list is not parsed); the variant URI is
+    the next line that is neither blank nor a ``#`` comment/tag line (e.g.
+    ``#EXT-X-MEDIA`` or ``#EXT-X-INDEPENDENT-SEGMENTS`` in between are
+    skipped). Handles ``\\n`` and ``\\r\\n`` line endings. ``None`` if the
+    text has no variant (i.e. it is already a media playlist).
+    """
+    lines = master_text.splitlines()
+    for i, raw in enumerate(lines):
+        if not raw.strip().startswith("#EXT-X-STREAM-INF"):
+            continue
+        for nxt in lines[i + 1:]:
+            uri = nxt.strip()
+            if uri and not uri.startswith("#"):
+                return uri
+        return None
+    return None
+
+
 class HTTPHLSSource:
     """Pure-HTTP LL-HLS poller (``httpx`` + ``cv2``).
 
@@ -268,9 +289,9 @@ class HTTPHLSSource:
         if master.status_code >= 400:
             return None
         master_text = master.text
-        m = re.search(r"#EXTSTREAM-INF[^#]*\n([^\n\s]+)", master_text)
-        if m:
-            base = urljoin(self._url, m.group(1))
+        variant = _hls_first_variant_uri(master_text)
+        if variant is not None:
+            base = urljoin(self._url, variant)
         else:
             base = self._url  # already a media playlist
 
