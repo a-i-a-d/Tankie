@@ -8,9 +8,12 @@ Remote Controlled Tank for AI integration
 ## Description
 Tankie is a DFRobot Devastator Tank platform controlled by an ESP8266 micro
 controller and a SparkFun Dual TB6612FNG Motor Driver. It can connect to an
-existing WiFi network or provide an access point to connect to. Remote control
-works via websocket. Additionally a pan/tilt bracket kit with two servos is
-installed on top, which can be used to attach a camera and move it around.
+existing WiFi network or provide an access point to connect to. The tank is
+controlled over a serial link by a Raspberry Pi, which runs the control UI
+(port 8090, see [raspberry_pi/ui/](raspberry_pi/ui/)). The ESP has no control
+UI of its own any more (#200). Additionally a pan/tilt bracket kit with two
+servos is installed on top, which can be used to attach a camera and move it
+around.
 
 This repository contains the motor and pan/tilt control (ESP8266) as well as
 the video input. For video, an additional Raspberry Pi Zero 2 W with a camera
@@ -40,14 +43,15 @@ AI agents: start at [`docs/AGENTS.md`](docs/AGENTS.md) /
    ```
    pip install platformio
    pio run -t upload      # firmware
-   pio run -t uploadfs    # LittleFS data (web UI)
+   pio run -t uploadfs    # LittleFS data (index page + Wi-Fi portal)
    ```
    (PlatformIO is the recommended local toolchain; arduino-cli and the Arduino
    IDE also work — see [docs/build.md](docs/build.md).)
 3. **Join the WiFi** — connect to the `tankie-esp` access point and open
    `http://192.168.4.1:8080` to enter your network details
    ([docs/wifi-config.md](docs/wifi-config.md)).
-4. **Drive it** — open `http://<ip_of_tankie>` and use the joysticks (below).
+4. **Drive it** — open the Pi control UI at `http://<pi>:8090/` (see below;
+   the control tab is #198).
 5. **Update later** over the air via the ElegantOTA portal
    ([docs/ota.md](docs/ota.md)).
 
@@ -59,14 +63,14 @@ converter, a pan/tilt bracket kit, two G90 micro servos, and a breadboard.
 
 ## Usage
 
-### RC (web UI)
-Connect to `http://<ip_of_tankie>` in a browser. You should see a control
-interface with two joysticks and fields that display steer, speed, pan and tilt
-values as well as the current voltage of the power supply.
-<br>
-<br>
-<br>
-![](media/tankie_web_ui.png)
+### RC (Raspberry Pi UI)
+The control UI runs on the Raspberry Pi at `http://<pi>:8090/` (login
+required). It is built in #197/#198 (see [raspberry_pi/README.md](raspberry_pi/README.md)).
+The ESP only serves a small pointer page at `http://<ip_of_tankie>/`.
+
+The old ESP web UI (joysticks on the ESP itself, WebSocket control) was removed
+from this firmware in #200. It lives on in the separate project
+[greygoo/Tankie-RC](https://github.com/greygoo/Tankie-RC).
 
 ### AI
 The [ai-control/](ai-control/) folder contains the code that connects an AI to
@@ -75,10 +79,9 @@ state feedback and configuration are documented in
 [docs/ai-control.md](docs/ai-control.md).
 
 ### Firmware & data updates
-Update the firmware and the LittleFS web UI over the air via the ElegantOTA
-portal at `http://<ip_of_tankie>/update` — see
+Update the firmware and the LittleFS data (index page, Wi-Fi portal) over the
+air via the ElegantOTA portal at `http://<ip_of_tankie>/update` — see
 [docs/ota.md](docs/ota.md).
 
 ## Projects used
-- [joy.js](https://github.com/bobboteck/JoyStick)
 - [SparkFun TB6612 library](https://github.com/sparkfun/SparkFun_TB6612FNG_Arduino_Library)

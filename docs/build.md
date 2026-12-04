@@ -17,7 +17,7 @@ The config lives at the repo root in [`platformio.ini`](../platformio.ini).
 Build, upload, and monitor from the CLI:
 ```
 pio run                 # firmware
-pio run -t buildfs      # LittleFS data partition (tankie/data/)
+pio run -t buildfs      # LittleFS data partition (tankie/data/: index page + Wi-Fi portal)
 pio run -t upload       # flash firmware (USB, once / reflashable boards)
 pio run -t uploadfs     # flash the LittleFS data partition
 ```

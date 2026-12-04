@@ -4,9 +4,10 @@
 #
 # Standalone build helper: compiles the `tankie` sketch with arduino-cli and
 # exports the merged image (bootloader + app) that `flash_serial.sh` writes to
-# the chip, AND builds the LittleFS data partition image (the web UI in
-# `tankie/data/`) that the firmware serves over HTTP. `flash_serial.sh` and
-# `flash_ota.sh` call this
+# the chip, AND builds the LittleFS data partition image (`tankie/data/`: the
+# index page and the Wi-Fi portal form) that the firmware serves over HTTP.
+# The control UI is on the Pi (raspberry_pi/ui/), not on the ESP (#200).
+# `flash_serial.sh` and `flash_ota.sh` call this
 # script for its build step, so the two always agree on FQBN, flags, and
 # output location.
 #
@@ -137,7 +138,8 @@ arduino-cli compile --fqbn "${FQBN}" \
 log "built $(stat -c%s "${BIN}") bytes -> ${BIN}"
 
 # --- build (LittleFS data partition) -----------------------------------------
-# The firmware serves its web UI (tankie/data/) from a LittleFS partition.
+# The firmware serves its index page and the Wi-Fi portal form (tankie/data/)
+# from a LittleFS partition (#200: the control UI itself is on the Pi).
 # The D1 Mini's default flash layout (4M, FS:2MB) puts the FS partition at
 # 0x200000, 2072576 bytes, page 256 / block 8192 — the values the core's
 # linker script bakes into the firmware (see local.eagle.flash.ld.h). We bake

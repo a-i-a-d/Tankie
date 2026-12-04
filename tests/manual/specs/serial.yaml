@@ -7,7 +7,7 @@
   safety: low
   action: {cmd: drive, speed: 0, steer: 0}
   observe:
-    expected: "First protocol line is the hello handshake {\"type\":\"hello\",\"proto\":1,...}; an ack follows."
+    expected: "First protocol line is the hello handshake {\"type\":\"hello\",\"proto\":2,...}; an ack follows."
     auto:
       - path: lines
         exists: true

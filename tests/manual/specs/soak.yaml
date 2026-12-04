@@ -31,11 +31,11 @@
 
 - id: S7-04
   layer: bridge
-  title: "concurrent sources (bridge + web UI)"
+  title: "concurrent sources (bridge + Pi UI)"
   safety: med
   action: {noop: true}
   observe:
-    expected: "Drive via the bridge AND the web UI at once: last-writer-wins, no crash, no stuck motion."
+    expected: "Drive via the bridge AND the Pi UI at once: last-writer-wins, no crash, no stuck motion."
 
 - id: S7-05
   layer: ai_control

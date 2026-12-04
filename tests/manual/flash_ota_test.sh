@@ -144,7 +144,7 @@ verify_endpoints() {
   local label="$1"
   local ep code ok=0 fail=0
   log "${label}: verifying endpoints at ${OTA_BASE} …"
-  for ep in "/" "/style.css" "/script.js" "/joy.js" "/tankie.png" "/ota/metadata" "/update"; do
+  for ep in "/" "/ota/metadata" "/update"; do
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "${OTA_BASE}${ep}" 2>/dev/null)" || code="000"
     if [ "${code}" = "200" ]; then
       ok=$((ok+1)); log "  [OK]   ${ep} -> ${code}"

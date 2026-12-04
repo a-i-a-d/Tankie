@@ -10,7 +10,7 @@
 #
 # To add a module: add its .cpp to MODULES and its test file to TESTS.
 # The shims in tests/shims/ grow the same way (Arduino.h + the network
-# stack shims for tankie.ino's WS fallback handler - issue #34).
+# stack shims for tankie.ino's setup() and portal routes).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."   # repo root
@@ -30,7 +30,6 @@ MODULES=(
   tankie/wifimanager.cpp
   tankie/wificfg.cpp
   tankie/netstate.cpp
-  tankie/streaminfo.cpp
 )
 
 # The sketch under test (issue #34): tankie.ino is a .ino, which g++ would
@@ -48,10 +47,8 @@ TESTS=(
   tests/test_motor.cpp
   tests/test_bat_voltage.cpp
   tests/test_serialproto.cpp
-  tests/test_ws_fallback.cpp
   tests/test_safe_boot.cpp
   tests/test_netstate.cpp
-  tests/test_streaminfo.cpp
   tests/test_wifimanager.cpp
   tests/test_set_wifi.cpp
   tests/test_ota_powersave.cpp

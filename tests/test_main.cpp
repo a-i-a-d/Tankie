@@ -26,16 +26,13 @@ std::string host_serial_rx;   // Serial receive buffer (issue #29)
 bool host_littlefs_begin_ok = false;   // LittleFS shim begin() hook (issue #44 C)
 SerialClass Serial;
 
-// --- network shims (issue #34): the WS fallback handler in tankie.ino ---
-// The shim AsyncWebSocket records textAll() payloads here so tests can
-// assert on the state/watchdog broadcasts; the WiFi / LittleFS / FS
-// shims are compile-only and need no runtime state.
+// --- network shims: the WiFi / LittleFS / FS shims are compile-only and
+// need no runtime state.
 #include <ESP8266WiFi.h>
 #include <LittleFS.h>
 #include <ElegantOTA.h>
 #include <EEPROM.h>
 
-std::string host_ws_text_all;   // AsyncWebSocket::textAll() capture
 WiFiClass WiFi;
 FSClass LittleFS;
 ESPClass ESP;

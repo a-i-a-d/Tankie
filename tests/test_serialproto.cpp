@@ -79,11 +79,12 @@ TEST(hello_on_begin) {
   CHECK(capturedHasLine(want));
 }
 
-TEST(hello_proto_version_is_one) {
+TEST(hello_proto_version_is_two) {
   resetProto();
   Serial.clearCapture();
   proto.begin();
-  CHECK(capturedContains("\"proto\":1"));
+  CHECK(capturedHasLine("{\"type\":\"hello\",\"proto\":2,\"fw\":\"v0.1-serial\"}"));
+  CHECK(SERIAL_PROTO_VERSION == 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +362,22 @@ TEST(unknown_cmd_is_ignored) {
   proto.injectLine("{\"cmd\":\"fly\",\"speed\":50}");
   CHECK(proto.seq() == 0);
   CHECK(proto.speed() == 0);
+}
+
+// set_stream was removed with the stream push (issue #200, proto 2). The line
+// now takes the unknown-command path: no ack, no error, no state change, and
+// the state line never carries stream_url.
+TEST(set_stream_now_goes_down_unknown_cmd_path) {
+  resetProto();
+  proto.injectLine("{\"cmd\":\"set_stream\",\"ip\":\"192.168.1.42\",\"port\":8889,\"path\":\"/cam/\"}");
+  CHECK(proto.seq() == 0);
+  CHECK(!capturedContains("\"type\":\"ack\""));
+  CHECK(!capturedContains("\"type\":\"error\""));
+  // The next periodic state line is unchanged: no stream_url field.
+  host_set_millis(1000);
+  proto.loop();
+  CHECK(capturedContains("\"type\":\"state\""));
+  CHECK(!capturedContains("stream_url"));
 }
 
 // ---------------------------------------------------------------------------

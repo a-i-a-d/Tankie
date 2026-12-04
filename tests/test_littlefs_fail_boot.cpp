@@ -51,7 +51,7 @@ TEST(littlefs_fail_setup_still_starts_ota_and_server) {
 }
 
 // T2 - LittleFS fails: GET "/" gives a 503 plain-text recovery message
-// that names the /update OTA page (not the LittleFS web UI).
+// that names the /update OTA page (not the LittleFS index page).
 TEST(littlefs_fail_root_serves_recovery_text) {
   resetBoot();
   setup();

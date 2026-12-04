@@ -20,8 +20,8 @@ On boot the ESP:
    step 1.
 
    The setup form runs on a dedicated config server (port **8080**); port 80
-   always serves the tank control page, even in config mode (it shows a hint
-   pointing at the portal URL).
+   serves only a small pointer page and the OTA page (`/update`). The control
+   UI is on the Pi (`http://<pi>:8090/`, #200).
 
 The AP name + password are set in [config.h](../tankie/config.h):
 ```
