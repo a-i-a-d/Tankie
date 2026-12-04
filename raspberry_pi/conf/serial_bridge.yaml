@@ -93,7 +93,8 @@ maintenance_start: false
 # ---------------------------------------------------------------------------
 ack_timeout_ms: 500
 
-# State store: written by the bridge, read by the CLI and (future) Web UI.
+# State store: written by the bridge, read by the brain, brain_cli and
+# ai_control.py (the Pi UI asks the bridge over the socket instead).
 state_file: /var/lib/tankie/state.json
 
 # Unix socket: the CLI sends commands to the bridge daemon over this socket.
