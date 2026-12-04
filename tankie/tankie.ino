@@ -32,6 +32,26 @@ Servo servoTilt;
 // collides with ESPAsyncWebServer / ElegantOTA (see issue #21).
 WiFiManager wifiManager;
 
+// issue #145: false when LittleFS.begin() failed at boot. setup() keeps going
+// (Wi-Fi, servos, ElegantOTA and the server all start) so OTA stays reachable
+// for recovery; only the LittleFS-backed web UI routes are skipped.
+bool fsMounted = false;
+
+// Plain-text recovery message served instead of the LittleFS web UI.
+static const char FS_RECOVERY_MSG[] =
+    "The Tankie filesystem (LittleFS) failed to mount, so the web UI is unavailable.\n"
+    "OTA is still running: open http://<tank-ip>/update (ElegantOTA, port 80) to flash a new image.\n"
+    "If the tank is in config-AP mode (Wi-Fi \"tankie-esp\"), that is http://192.168.4.1/update.\n";
+
+// Same for the config portal (port 8080): the Wi-Fi form is a LittleFS file,
+// but the POST save goes to EEPROM, so Wi-Fi can still be configured.
+static const char FS_RECOVERY_PORTAL_MSG[] =
+    "The Tankie filesystem (LittleFS) failed to mount, so the Wi-Fi setup form is unavailable.\n"
+    "Wi-Fi settings can still be saved by POSTing the form fields (ssid, pass, optional ip, gateway) to this page, e.g.:\n"
+    "  curl -d ssid=MyWifi -d pass=secret http://192.168.4.1:8080/\n"
+    "To restore the web UI, flash a new filesystem image at http://<tank-ip>/update "
+    "(http://192.168.4.1/update in config-AP mode).\n";
+
 
 float vin = 0.0;
 float R1 = 330000;
@@ -105,8 +125,8 @@ void setMotorsSafe() {
 //   GET /ota/powersave?on=true    -> WiFi.setSleep(true)   (restore modem-sleep)
 //
 // Registered on the same server as the ElegantOTA /ota/* routes, BEFORE the
-// LittleFS early-return in setup(), so the OTA routes stay available even if
-// the filesystem fails to mount. In AP mode the toggle is a harmless no-op.
+// LittleFS mount in setup(), so the OTA routes stay available even if the
+// filesystem fails to mount. In AP mode the toggle is a harmless no-op.
 // ---------------------------------------------------------------------------
 
 // Mirror the core state for the host tests (tests/shims/ESP8266WiFi.h).
@@ -137,8 +157,8 @@ void otaPowersaveHandler(AsyncWebServerRequest *request) {
 }
 
 // Register the OTA routes on the main server. Called at the top of setup()
-// (before the LittleFS early-return) so the OTA API is reachable even when
-// the filesystem is missing/corrupt.
+// (before the LittleFS mount) so the OTA API is reachable even when the
+// filesystem is missing/corrupt.
 void registerOtaRoutes() {
   server.on("/ota/powersave", HTTP_GET, otaPowersaveHandler);
 }
@@ -167,13 +187,17 @@ void setup() {
   Serial.begin(SERIAL_PROTO_BAUD);  // 921600 8N1 — issue #29
 
   // issue #133: register the OTA power-save route BEFORE the LittleFS
-  // early-return, so the OTA API (and the modem-sleep toggle) stays
-  // available even if the filesystem fails to mount.
+  // mount, so the OTA API (and the modem-sleep toggle) stays available
+  // even if the filesystem fails to mount.
   registerOtaRoutes();
 
-  if(!LittleFS.begin()){
+  // issue #145: a failed mount must NOT abort setup(). Wi-Fi, servos,
+  // ElegantOTA and the server still start so OTA can recover the device;
+  // only the LittleFS-backed routes below are skipped.
+  fsMounted = LittleFS.begin();
+  if (!fsMounted) {
     Serial.println("An Error has occurred while mounting LittleFS");
-    return;
+    Serial.println("[setup] web UI disabled (no filesystem); OTA still available at /update");
   }
 
   ElegantOTA.begin(&server);
@@ -206,18 +230,29 @@ void setup() {
   // Port 80 always serves the tank control page (even in config mode, so the
   // page can hint at the portal URL). The WiFi setup form itself lives on
   // the dedicated config server below (port 8080).
+  // Without the filesystem "/" answers with a plain-text recovery notice
+  // (issue #145) instead of the web UI.
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request)
   {
     Serial.println("requested /");
+    if (!fsMounted) {
+      request->send(503, "text/plain", FS_RECOVERY_MSG);
+      return;
+    }
     request->send(LittleFS, "/index.html", String(), false);
   });
 
   // Config portal server (only meaningful while wifiManager.inConfigMode()):
   // the WiFi setup form on a dedicated port, so it never collides with the
-  // tank control page or the ElegantOTA routes on port 80.
+  // tank control page or the ElegantOTA routes on port 80. The POST handler
+  // stores Wi-Fi config in EEPROM, so it works without the filesystem.
   configServer.on("/", HTTP_GET, [](AsyncWebServerRequest *request)
   {
     Serial.println("config portal: requested /");
+    if (!fsMounted) {
+      request->send(503, "text/plain", FS_RECOVERY_PORTAL_MSG);
+      return;
+    }
     request->send(LittleFS, "/wifimanager.html", "text/html");
   });
 
@@ -228,21 +263,24 @@ void setup() {
 
   configServer.onNotFound(notFound);
 
-  server.on("/style.css", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(LittleFS, "/style.css", "text/css");
-  });
+  // Static web UI files live on LittleFS: only register them when it mounted.
+  if (fsMounted) {
+    server.on("/style.css", HTTP_GET, [](AsyncWebServerRequest *request){
+      request->send(LittleFS, "/style.css", "text/css");
+    });
 
-  server.on("/joy.js", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(LittleFS, "/joy.js", "text/js");
-  });
+    server.on("/joy.js", HTTP_GET, [](AsyncWebServerRequest *request){
+      request->send(LittleFS, "/joy.js", "text/js");
+    });
 
-  server.on("/script.js", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(LittleFS, "/script.js", "text/js");
-  });
+    server.on("/script.js", HTTP_GET, [](AsyncWebServerRequest *request){
+      request->send(LittleFS, "/script.js", "text/js");
+    });
 
-  server.on("/tankie.png", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(LittleFS, "/tankie.png", "image/png");
-  });
+    server.on("/tankie.png", HTTP_GET, [](AsyncWebServerRequest *request){
+      request->send(LittleFS, "/tankie.png", "image/png");
+    });
+  }
 
   server.onNotFound(notFound);
   server.begin();

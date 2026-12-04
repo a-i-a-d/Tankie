@@ -9,10 +9,15 @@
 #include <Arduino.h>
 #include <ESPAsyncWebServer.h>
 
+// issue #145: counts begin() calls so the tests can assert that setup()
+// still starts OTA when the LittleFS mount fails.
+inline int host_otaBeginCalls = 0;
+
 class ElegantOTAClass {
  public:
   void begin(AsyncWebServer* server, const char* username = "",
-             const char* password = "") { (void)server; (void)username; (void)password; }
+             const char* password = "") { (void)server; (void)username; (void)password;
+    host_otaBeginCalls++; }
   void loop() {}
 };
 
