@@ -39,7 +39,8 @@ float R2 = 33000;
 
 // Serial control protocol (issue #29) — the single hardened entry
 // point for motor/servo commands over the USB-serial link.
-SerialProto serialProto(&tank, &servoPan, &servoTilt, getBatVoltage, R1, R2);
+// Reads the cached battery value (batt.cpp, issue #142) - never the ADC.
+SerialProto serialProto(&tank, &servoPan, &servoTilt, batVoltageCached, R1, R2);
 // Issue #153: unsigned so the wrap-safe `millis() - batTimer` difference is used.
 unsigned long batInterval = 1000;
 unsigned long batTimer = 0;
@@ -185,6 +186,10 @@ void setup() {
   servoPan.write(90);
   servoTilt.write(90);
 
+  // Battery cache (issue #142): take the first reading before any state
+  // message can be emitted, so the first state line has a valid voltage.
+  batUpdate(R1, R2);
+
   // Serial control protocol: emit the hello handshake (issue #29).
   serialProto.begin();
 
@@ -253,7 +258,7 @@ void loop()
   ws.cleanupClients();
   if (millis() - batTimer >= batInterval) {   // wrap-safe (issue #153)
     batTimer = millis();
-    vin = getBatVoltage(R1, R2);
+    vin = batUpdate(R1, R2);   // the only ADC sampling outside setup() (issue #142)
     // send battery Value to server
     Serial.print("Battery Voltage: ");
     Serial.println(vin);
@@ -479,7 +484,7 @@ void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
 static unsigned long wsSeq = 0;
 
 void broadcastState() {
-  float battery = getBatVoltage(R1, R2);
+  float battery = batVoltageCached(R1, R2);   // cached, see loop() (issue #142)
   wsSeq++;
   // Issue #46: include the network mode + IP in the websocket state
   // broadcast so the web UI can display it without the boot console.
