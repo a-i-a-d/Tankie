@@ -51,7 +51,9 @@ regardless of where pytest is invoked from.
   thread) with fake grabber/LocalAI/bridge proving the invariants — no frame
   or `detect()` failure ⇒ `drive 0 0` (invariant 4), a center-lane obstacle
   pre-empts a pending drive (invariant 2), the A2 switch both ways, the A4
-  quiet-idle option, and `stop()` always sends one final `drive 0 0`;
+  quiet-idle option (`reflex_idle_keepalive: false` = one confirmed stop on
+  going idle, then silence; obstacle and pending stops always sent; #184),
+  and `stop()` always sends one final `drive 0 0`;
   `BridgeClient` against a **real Unix socket** served by a fake in-process
   bridge (happy path, timeout, missing socket, malformed response — all
   `{"ok": ...}`, never raises); `frame_to_b64()` JPEG round-trip + `None`.

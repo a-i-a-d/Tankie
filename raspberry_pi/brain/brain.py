@@ -20,9 +20,12 @@ Safety invariants enforced here:
     start is *logged and skipped*; the brain continues with what it has
     (a dead perception stack is a stop, never a free drive).
   * **Keep-alive** (issue #82 "decided context") — the reflex loop sends an
-    idle ``drive 0 0`` every tick (10 Hz) and one final ``drive 0 0`` in
-    ``stop()``; the Brain "owns keep-alive" by keeping the reflex loop alive
-    and guaranteeing ``stop()`` runs it (a stale command can't persist).
+    idle ``drive 0 0`` every tick (10 Hz; ``reflex_idle_keepalive: true``,
+    the default) or, with ``reflex_idle_keepalive: false``, one confirmed stop
+    and then silence (A4, so a human can take over) and one final
+    ``drive 0 0`` in ``stop()``; the Brain "owns keep-alive" by keeping the
+    reflex loop alive and guaranteeing ``stop()`` runs it (a stale command
+    can't persist).
 
 Start order (each step idempotent; a failure is logged and the brain
 continues with what it has):
@@ -274,6 +277,7 @@ class Brain:
                 # pan/tilt it clears the slot so it is not re-sent every tick.
                 pending_clear=self._pending.clear,
                 hz=self._cfg.reflex_hz,
+                idle_keepalive=bool(self._cfg.reflex_idle_keepalive),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("brain: ReflexLoop construction failed: %s", exc)

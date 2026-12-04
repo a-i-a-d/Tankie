@@ -542,3 +542,26 @@ def test_brain_state_liveness_includes_frame_freshness(tmp_path):
     # No camera in this offline test: the grabber has no frame yet.
     assert liveness["frame_age_s"] is None
     assert liveness["frame_frozen_s"] is None
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_build_reflex_passes_idle_keepalive_from_config(tmp_path, flag):
+    """#184: reflex_idle_keepalive reaches the real ReflexLoop."""
+    log = CallLog()
+    cfg = BrainConfig(
+        **{**BrainConfig().__dict__,
+           "task_file": str(tmp_path / "task.json"),
+           "state_file": str(tmp_path / "state.json"),
+           "reflex_idle_keepalive": flag}
+    )
+    brain = Brain(
+        cfg,
+        bridge=FakeBridge(log),
+        grabber=FakeGrabber(log),
+        localai=FakeLocalAI(log),
+        deliberation_loop=object(),
+        task_queue=TaskQueue(),
+        pending_action=PendingAction(),
+    )
+    assert brain._reflex is not None
+    assert brain._reflex._idle_keepalive is flag

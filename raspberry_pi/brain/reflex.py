@@ -27,7 +27,11 @@ Safety invariants enforced here:
   * **A4 (#80)** — idle keep-alive ``drive 0 0`` every tick is the default
     (a stale drive command can't persist); set ``reflex_idle_keepalive:
     false`` to go quiet when there is nothing to do, so a human can take
-    over the tank over the bridge while the ESP stays reachable.
+    over the tank over the bridge while the ESP stays reachable. With it
+    off, only the *repeated idle* stop is suppressed: the first idle tick
+    after anything else sends one ``drive 0 0`` (retried on later idle ticks
+    until the bridge confirms it), then the loop is silent until the next
+    non-stop command. Obstacle and pending stops are always sent.
 
 Steer sign convention (tankie/wheels.h, issue #85):
   ``steer > 0 = turn RIGHT``, ``steer < 0 = turn LEFT``. Therefore an
@@ -335,6 +339,11 @@ class ReflexLoop:
       the detector is skipped entirely and the pending action passes through.
     * ``bridge.send()`` not ok => keep sending ``drive 0 0`` (the stop is
       retried until the bridge is back; never raises).
+    * ``idle_keepalive=False`` (A4): an idle tick (no pending action, reason
+      ``idle``) sends ``drive 0 0`` only if the last command sent was not a
+      confirmed stop (bridge reply ``ok: true``). An unconfirmed idle stop is
+      retried on the next idle tick. Every other stop (obstacle, pending,
+      invariant 4) is always sent; any non-stop command clears the state.
     * ``start()`` / ``stop()`` are idempotent; ``stop()`` sends one final
       ``drive 0 0`` before the thread exits.
     """
@@ -368,6 +377,10 @@ class ReflexLoop:
         self._lock = threading.Lock()
         self.ticks = 0
         self.stops_sent = 0
+        # A4: True only while the last command sent to the bridge was a
+        # confirmed ``drive 0 0``. Written by _send() under _lock; read by
+        # _tick() (loop thread) and may be touched by stop() (caller thread).
+        self._stopped = False
         # T6 (#82): the last decision, for Brain.state() observability.
         # Written under _lock each tick; read as a copy (never mutated).
         self._last_result: Optional[ReflexResult] = None
@@ -402,9 +415,25 @@ class ReflexLoop:
             r = self._last_result
             return r.model_dump() if r is not None else None
 
+    def _send(self, cmd: Mapping[str, Any]) -> bool:
+        """Send one command to the bridge; return True iff it was confirmed.
+
+        Confirmed means the bridge replied ``{"ok": True}`` (#137: ``ok`` means
+        the ESP executed the command). Records whether the tank is now known
+        to be stopped. Exceptions propagate after the state is cleared.
+        """
+        ok = False
+        try:
+            res = self._bridge.send(cmd)
+            ok = isinstance(res, Mapping) and res.get("ok") is True
+        finally:
+            with self._lock:
+                self._stopped = ok and dict(cmd) == IDLE_CMD
+        return ok
+
     def _send_idle(self) -> None:
         try:
-            self._bridge.send(IDLE_CMD)
+            self._send(IDLE_CMD)
             self.stops_sent += 1
         except Exception:
             pass  # the bridge client never raises; belt and braces.
@@ -491,9 +520,14 @@ class ReflexLoop:
             self._consume_pending()
         if cmd is None:
             return  # no usable angle: nothing to apply, no stop sent
-        if not self._idle_keepalive and cmd == IDLE_CMD:
-            return  # A4: quiet idle (human can take over)
-        self._bridge.send(cmd)
+        if not self._idle_keepalive and pending is None and result.reason == "idle":
+            # A4: quiet idle (human can take over). Only the repeated idle
+            # stop is suppressed. An idle tick after a confirmed stop sends
+            # nothing; after anything else it sends one stop.
+            with self._lock:
+                if self._stopped:
+                    return
+        self._send(cmd)
 
 
 def _angle(pending: Optional[Mapping[str, Any]], key: str) -> Optional[int]:
