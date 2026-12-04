@@ -114,7 +114,14 @@ switch in ai mode. Human drives are stopped by
 the bridge 500 ms after the last refresh, so a single `cli` drive only moves
 briefly (S2-02).
 
-Until the Pi UI (#198) exists, set this up in the bridge config and restart it:
+The Pi UI's Control tab (#198) can do the same setup: its **Maintenance** toggle
+turns maintenance mode on or off, and the Drive/Camera switches set the modes
+(all sent with `src: ui`). The manual CLI tests can use it instead of the bridge
+config. Switch drive to Human in the UI, then turn maintenance on. Maintenance
+mode is kept in the running bridge only: a bridge restart goes back to the
+config values below.
+
+To set it in the bridge config instead, set this up and restart the bridge:
 
 ```yaml
 # /etc/tankie/serial_bridge.yaml (on the tank Pi)
@@ -128,8 +135,8 @@ control_start:
 sudo systemctl restart tankie-serial     # the bridge daemon
 ```
 
-Set `maintenance_start` back to `false` (and restart) when the manual run is
-done, so the CLI gate is closed again. The bridge log (`journalctl -u
+Turn maintenance off in the UI, or set `maintenance_start` back to `false` (and
+restart), when the manual run is done, so the CLI gate is closed again. The bridge log (`journalctl -u
 tankie-serial`) shows each rejected command as `rejected: ...`.
 
 ### Safety

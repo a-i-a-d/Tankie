@@ -28,7 +28,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `brain/setup-brain.sh` | Idempotent installer for the brain service (issue #191), called by `setup.sh`: venv + deps, package copy, config (kept unless `--reset-config`), unit. See [AI brain service](#ai-brain-service-issue-191). |
 | `brain/tankie-brain.service` | systemd unit that runs `python3 -m brain` (`Restart=always`, user `pi`, after the serial bridge). |
 | `tests/brain/` | The brain test suite (issue #75, T4): 81 offline tests covering the schemas, the LocalAI client (mocked), and the frame grabber (fake source). Guarded by the `brain-tests` CI job. Run locally: `pip install -r raspberry_pi/brain/requirements.txt && bash tests/run_brain_tests.sh`. |
-| `ui/` | The Pi UI package (issue #197): a FastAPI app behind HTTP Basic auth. Skeleton only: a Control and a Config tab (placeholders), `GET /api/state` (bridge state), and `/ws/ping`. Installed by `ui/setup-ui.sh`; see the Pi UI section below. |
+| `ui/` | The Pi UI package (issues #197, #198): a FastAPI app behind HTTP Basic auth. The Control tab (video, joystick, modes, STOP, status, task entry) over `/ws/control`; the Config tab is still a placeholder (#199). Installed by `ui/setup-ui.sh`; see the Pi UI section below. |
 | `ui/setup-ui.sh` | Idempotent installer for the UI: its own venv, the package copy, `/etc/tankie/ui.yaml` (only if absent), the `tankie-ui` CLI and `tankie-ui.service`. Called by `setup.sh` as a non-fatal step. |
 | `ui/tankie-ui.service` | systemd unit for the UI (user `pi`, `Restart=always`, after `tankie-serial`). |
 | `conf/ui.yaml` | Template for `/etc/tankie/ui.yaml` (UI host, port, bridge socket, login username). |
@@ -134,16 +134,16 @@ state file.
 
 ## Pi UI (control and config page)
 
-The Pi UI is a small FastAPI app (`ui/`, served by uvicorn) that will hold the
-human control page. This step is the skeleton: the login, the two tabs, and a
-bridge-state readout. The control tab (#198) and the config tab (#199) come later.
+The Pi UI is a small FastAPI app (`ui/`, served by uvicorn) with the human
+control page. The Control tab is described below (issue #198). The Config tab is
+still a placeholder (#199).
 
 | Item | Value |
 |------|-------|
 | URL | `http://<pi>:8090/` (any interface, `host: 0.0.0.0`) |
 | Port | `8090` (set `port:` in `/etc/tankie/ui.yaml`). 8080 is avoided: it is the LocalAI default in this repo |
 | Login | HTTP Basic, one user. Default **`Tankie` / `Tankie`**. **Change it on the first use.** |
-| Other endpoints | `GET /api/state` (bridge state, `503` JSON when the bridge is down), `WS /ws/ping` |
+| Other endpoints | `GET /api/state` (bridge state, `503` JSON when the bridge is down), `WS /ws/control` (the control tab), `WS /ws/ping` (auth check) |
 | Service | `tankie-ui.service` (user `pi`, `Restart=always`, after `tankie-serial`) |
 | Config | `/etc/tankie/ui.yaml` (installed only if absent; re-runs never overwrite it) |
 | Venv / code | `/usr/local/lib/tankie/ui-venv` and `/usr/local/lib/tankie/ui` |
@@ -180,6 +180,74 @@ journalctl -u tankie-ui -f
 
 **Run from a checkout (dev):** `cd raspberry_pi && python3 -m ui --config conf/ui.yaml`
 (needs `pip install -r ui/requirements-test.txt`; on Raspberry Pi OS the default index is piwheels, which provides the binary wheels). Tests: `bash tests/run_ui_tests.sh`.
+
+### Control tab (issue #198)
+
+The Control tab shows the camera (the mediamtx WebRTC page at
+`http://<the host you opened>:8889/cam/`), a drive joystick (touch or mouse),
+pan/tilt sliders with Center, the drive and camera mode switches (AI / Human),
+the maintenance toggle, a status panel, task entry, and a big **STOP** bar
+that is always visible. The page talks to the bridge only through the UI
+backend (`/ws/control`, one JSON message per frame). The backend sends every
+command to the bridge with `src: ui`. Its state comes from the bridge: the
+mode buttons show what the bridge reports, not a local toggle.
+
+**Driver and watcher.** Only one browser at a time drives. The driver is the
+browser that switched drive to Human, or that sent a drive while drive was
+already Human and nobody was driving. Other logged-in browsers are watchers:
+they see the state and STOP, and the page shows "Watching" with a **Take over**
+button. Take over is explicit, so a second tab never takes the stick by itself.
+Taking over stops the tank first. After a driver is lost, or after a kill
+switch, nobody gets the stick by just moving it: someone must press Take over.
+
+**STOP** works from any browser.
+- In AI drive mode it is the kill switch: the bridge moves drive to Human.
+- In Human drive mode it is a plain stop. The driver's stick must return to
+  neutral before it drives again (a held stick cannot restart the tank).
+- Ordering: the backend sets the stop latch first, so no new drive or keep-alive
+  is sent after it. Motion writes (drive, keep-alive, stop) share one lock. A
+  drive already in flight finishes before the stop, and the stop is the last
+  motion command. Each write is bounded by `bridge_timeout_s`.
+
+**Keep-alive and disconnect.** The bridge drops a human drive 500 ms after the
+last refresh. While the joystick is held, the browser sends the drive every
+100 ms, and the backend re-sends the held drive every 200 ms, but only while
+those drive messages keep arriving (within 300 ms). A heartbeat alone never keeps
+motion going. On release, and whenever the controls are disabled, the browser
+sends `drive 0 0` once; if the bridge is down, the backend zeroes its drive first. The browser sends a heartbeat every 250 ms. If the
+driver's socket closes, or the driver sends nothing for more than 1 s, the
+backend sends `stop` at once. Then, per `on_driver_disconnect` in `ui.yaml`:
+- `stay_human` (default): the tank stays stopped, drive stays Human, and AI stays
+  locked out until someone switches back;
+- `switch_to_ai`: after the stop, the backend sends `control drive=ai`.
+
+**Camera operator.** Camera control has its own role, separate from the
+driver (#187). The camera operator is the browser that switched camera to
+Human, that pressed **Take over camera**, or that first sent a pan, tilt or
+center while camera was Human and nobody held the role. Only its pan, tilt and
+center reach the bridge, and only while camera is Human. So a human can aim the
+camera while the AI drives. The operator may be a different browser from the
+driver. Losing the camera operator (closed socket or heartbeat timeout) only
+frees the role: no stop and no mode change. The page shows drive and camera
+roles separately, each with its own take-over button.
+
+A stop does not touch the camera role. Nothing else is queued for the bridge,
+so a late drive from a lost browser is refused.
+
+**Task entry.** The task box writes the brain's task file (`task_file` in
+`ui.yaml`, default `/var/lib/tankie/task.json`) the same way `brain_cli task`
+does. Send with the box, clear with **Clear**. The page shows the task the file
+holds. The brain does not publish its pending action, last VLM decision or
+reflex result to disk yet, so the page shows only the task.
+
+**Limits.** The bridge is still the safety net for the serial link, and this is
+a hobby robot on a trusted network.
+
+**Brain package dependency.** The task box imports `brain/task_file.py`, a
+stdlib-only module. The UI venv does not need the brain's packages. The UI finds
+it through `PYTHONPATH=/usr/local/lib/tankie`, where `setup-brain.sh` installs
+the package. If the brain is not installed, the UI still starts, and task entry
+reports "the brain package is not installed" instead.
 
 ## Serial bridge service (issue #194)
 
