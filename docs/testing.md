@@ -94,7 +94,8 @@ bash tests/run_tests.sh
 python3 tests/ai_control_json_harness.py        # LocalAI client JSON protocol
 python3 tests/bridge_auto_profile_harness.py    # bridge auto-profile + new commands
 python3 tests/bridge_proto_harness.py           # bridge proto 2 check, motion refused on mismatch (issue #200)
-python3 tests/bridge_wifi_harness.py            # bridge set_wifi/get_wifi/reboot (issue #56)
+python3 tests/bridge_wifi_harness.py            # bridge set_wifi/get_wifi (wifi reply) /reboot (issue #56, #199)
+python3 tests/bridge_cli_wifi_harness.py        # tankie-serial wifi: no password in argv (issue #199)
 python3 tests/bridge_watchdog_harness.py        # bridge systemd notify / watchdog (issue #194)
 bash tests/wlan0_watchdog_harness.sh            # Pi WiFi watchdog recovery ladder (issue #68)
 ```

@@ -34,7 +34,7 @@ WebSocket control path and web UI were removed in #200.
   bridge command. The bridge clamps every `drive` from an AI source to
   `max_speed = 40` (`auto_profile` in `raspberry_pi/conf/serial_bridge.yaml`),
   so a misbehaving model cannot drive the tank at full speed. Human sources
-  (`ui`, `cli`: `tankie-serial.py`, manual-test layer) use `human_profile`
+  (`ui`, `cli`: `tankie-serial`, manual-test layer) use `human_profile`
   instead, which is off by default, so their drives are no longer clamped by
   `auto_profile`. `ai_control.py` also pre-clamps with its own `AUTO_PROFILE`
   mirror.

@@ -213,9 +213,49 @@
           <div class="actions"><button type="submit">Save UI</button><span class="result" role="status"></span></div>
         </form>
 
-        <div class="card">
+        <div class="card" id="esp-card">
           <h2>ESP</h2>
-          <p class="note">Wi-Fi and the OTA password: coming soon (part 2 of #199).</p>
+          <p class="label">Wi-Fi</p>
+          <p class="note" id="esp-wifi-now">Current Wi-Fi: loading…</p>
+          <form class="config-form esp-form" id="form-esp-wifi" novalidate>
+            <label class="field">Network name (SSID, 1–32 bytes)
+              <input type="text" name="ssid" maxlength="64" autocomplete="off">
+              <span class="err" data-error-for="ssid"></span></label>
+            <label class="field">Password (8–63 characters; empty for an open network)
+              <input type="password" name="pass" maxlength="64" autocomplete="new-password">
+              <span class="err" data-error-for="pass"></span></label>
+            <label class="field">Static IP (optional; empty or dhcp = DHCP)
+              <input type="text" name="ip" maxlength="15" autocomplete="off" inputmode="decimal" placeholder="dhcp">
+              <span class="err" data-error-for="ip"></span></label>
+            <label class="field">Gateway (required with a static IP)
+              <input type="text" name="gateway" maxlength="15" autocomplete="off" inputmode="decimal">
+              <span class="err" data-error-for="gateway"></span></label>
+            <p class="note"><strong>Saving reboots the ESP</strong> to apply the new Wi-Fi, and the tank is
+              unreachable for a few seconds. If the ESP cannot join the network it starts its setup
+              access point <code>tankie-esp</code>; set Wi-Fi again from this page (the serial link still works).</p>
+            <div class="actions">
+              <button type="submit">Save Wi-Fi and reboot ESP</button>
+              <button type="button" id="esp-wifi-reset">Reset Wi-Fi</button>
+              <span class="result" role="status"></span>
+            </div>
+          </form>
+
+          <p class="label">OTA password (for flash_ota.sh)</p>
+          <form class="config-form esp-form" id="form-esp-ota" novalidate>
+            <label class="field">User (1–32 characters, no colon)
+              <input type="text" name="user" maxlength="32" autocomplete="off">
+              <span class="err" data-error-for="user"></span></label>
+            <label class="field">New password (4–64 printable characters)
+              <input type="password" name="password" maxlength="64" autocomplete="new-password">
+              <span class="err" data-error-for="password"></span></label>
+            <label class="field">Repeat new password
+              <input type="password" name="password_again" maxlength="64" autocomplete="new-password">
+              <span class="err" data-error-for="password_again"></span></label>
+            <p class="note">After saving, set <code>OTA_USER</code> and <code>OTA_PASS</code> to the same
+              values in <code>/etc/tankie/flash.env</code> (or <code>flash.conf</code>), or
+              <code>flash_ota.sh</code> cannot log in. The password is never shown again.</p>
+            <div class="actions"><button type="submit">Save OTA login</button><span class="result" role="status"></span></div>
+          </form>
         </div>
       </div>
       <p class="message" id="config-message" role="status" aria-live="polite"></p>

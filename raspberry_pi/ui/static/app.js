@@ -27,7 +27,7 @@
     document.querySelectorAll("[role='tabpanel']").forEach(function (panel) {
       panel.hidden = panel.id !== "panel-" + name;
     });
-    if (name === "config") { loadConfig(); }
+    if (name === "config") { loadConfig(); loadEspWifi(); }
   }
 
   tabs.forEach(function (tab) {
@@ -472,7 +472,7 @@
   var ACCOUNT_FIELDS = ["username", "current_password", "new_password", "new_password_again"];
 
   function configForms() {
-    return Array.prototype.slice.call(document.querySelectorAll(".config-form"));
+    return Array.prototype.slice.call(document.querySelectorAll(".config-form:not(.esp-form)"));
   }
 
   function fieldOf(form, name) {
@@ -638,6 +638,120 @@
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       saveGroup(form);
+    });
+  });
+
+  // -- ESP card (issue #199, part 2) ------------------------------------------
+  // The ESP forms are separate from the config save: the server replies with
+  // HTTP codes (422 field errors, 504/502/503 ESP or link failures), and the
+  // password fields are cleared after a successful save and never shown back.
+
+  function loadEspWifi() {
+    var now = document.getElementById("esp-wifi-now");
+    fetch("/api/esp/wifi", { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) {
+        return r.json().catch(function () { return { ok: false, error: "unexpected response" }; })
+          .then(function (body) { return { status: r.status, body: body }; });
+      })
+      .then(function (res) {
+        if (res.status === 200 && res.body.ok === true) {
+          now.textContent = "Current Wi-Fi: " + (res.body.ssid || "(none)") + ", mode " +
+            (res.body.mode || "?") + ", IP " + (res.body.ip || "?") + ".";
+        } else {
+          now.textContent = "Current Wi-Fi: unavailable (" + (res.body.error || ("status " + res.status)) + ").";
+        }
+      })
+      .catch(function () { now.textContent = "Current Wi-Fi: unavailable (the UI could not reach the bridge)."; });
+  }
+
+  // POST a JSON body to an ESP endpoint and show the result on the form.
+  function espPost(form, url, payload, onOk) {
+    var submit = form.querySelector("button[type='submit']");
+    submit.disabled = true;
+    setResult(form, "sending to the ESP…", false);
+    fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return { ok: false, error: "unexpected response" }; })
+          .then(function (body) { return { status: r.status, body: body }; });
+      })
+      .then(function (res) {
+        var body = res.body || {};
+        if (res.status === 401) {
+          setResult(form, "Login expired: reload the page and log in again.", true);
+        } else if (res.status === 200 && body.ok === true) {
+          onOk(body);
+        } else if (res.status === 422) {
+          showErrors(form, body.errors);
+          setResult(form, "Fix the highlighted fields.", true);
+        } else {
+          setResult(form, (body.error || ("failed (" + res.status + ")")) +
+            (body.code ? " [" + body.code + "]" : ""), true);
+        }
+      })
+      .catch(function () { setResult(form, "Could not reach the UI. Try again.", true); })
+      .then(function () { submit.disabled = false; });
+  }
+
+  function clearPasswords(form) {
+    form.querySelectorAll("input[type='password']").forEach(function (el) { el.value = ""; });
+  }
+
+  function espWifiPayload(form) {
+    return {
+      ssid: fieldOf(form, "ssid").value,
+      pass: fieldOf(form, "pass").value,
+      ip: fieldOf(form, "ip").value.trim(),
+      gateway: fieldOf(form, "gateway").value.trim()
+    };
+  }
+
+  var espWifiForm = document.getElementById("form-esp-wifi");
+  var espOtaForm = document.getElementById("form-esp-ota");
+
+  espWifiForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    clearErrors(espWifiForm);
+    var ok = window.confirm("Save this Wi-Fi config? The ESP reboots to apply it. " +
+      "If it cannot join the network, it starts its setup AP tankie-esp.");
+    if (!ok) { return; }
+    espPost(espWifiForm, "/api/esp/wifi", espWifiPayload(espWifiForm), function (body) {
+      clearPasswords(espWifiForm);
+      setResult(espWifiForm, body.message || "saved", false);
+      loadEspWifi();
+    });
+  });
+
+  document.getElementById("esp-wifi-reset").addEventListener("click", function () {
+    clearErrors(espWifiForm);
+    var ok = window.confirm("Reset the ESP's Wi-Fi? The ESP reboots and has no Wi-Fi " +
+      "until you set it again (it then starts the setup AP tankie-esp).");
+    if (!ok) { return; }
+    espPost(espWifiForm, "/api/esp/wifi", { reset: true }, function (body) {
+      clearPasswords(espWifiForm);
+      setResult(espWifiForm, body.message || "reset", false);
+      loadEspWifi();
+    });
+  });
+
+  espOtaForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    clearErrors(espOtaForm);
+    var password = fieldOf(espOtaForm, "password").value;
+    if (password !== fieldOf(espOtaForm, "password_again").value) {
+      showErrors(espOtaForm, { password_again: "does not match the new password" });
+      setResult(espOtaForm, "Fix the highlighted fields.", true);
+      return;
+    }
+    var payload = { user: fieldOf(espOtaForm, "user").value, password: password };
+    espPost(espOtaForm, "/api/esp/ota-auth", payload, function (body) {
+      clearPasswords(espOtaForm);
+      setResult(espOtaForm, body.message || "saved", false);
     });
   });
 

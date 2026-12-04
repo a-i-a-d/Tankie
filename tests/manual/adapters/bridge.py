@@ -3,7 +3,7 @@
 Talks to the Pi bridge daemon over its Unix socket (one JSON line in -> one
 JSON line out) and reads the tank state from the bridge state store
 (``/var/lib/tankie/state.json``). This is the same path ``ai_control.py`` and
-the CLI (``tankie-serial.py``) use, so it exercises the real control link.
+the CLI (``tankie-serial``) use, so it exercises the real control link.
 
 Config keys (all optional, sensible defaults):
     socket_path  — default ``/run/tankie/bridge.sock``

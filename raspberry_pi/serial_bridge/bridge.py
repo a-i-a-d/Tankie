@@ -133,7 +133,7 @@ DEFAULTS = {
     # Autonomous drive profile (issue #31): clamp every `drive` from an AI
     # source (src brain/ai) that arrives on the bridge socket. The ESP cannot
     # tell AI from manual traffic, so the bridge enforces the limit. The web
-    # UI and tankie-serial.py --raw bypass the bridge
+    # UI and tankie-serial --raw bypass the bridge
     # and are not clamped. Issue #192: human sources (ui/cli) use
     # human_profile instead, not auto_profile.
     "auto_profile": {
@@ -420,7 +420,12 @@ class Bridge:
         # matches; replies without a registered id are ignored.
         self._pending = {}
         self._next_id = 1
-        self._ack_lock = threading.Lock()   # guards _pending and _next_id
+        self._ack_lock = threading.Lock()   # guards _pending, _next_id and _wifi_waiter
+        # Issue #199 (part 2): the firmware's wifi reply carries no request id, so
+        # get_wifi uses one slot. _wifi_query_lock allows one get_wifi at a time;
+        # _wifi_waiter (guarded by _ack_lock) is the waiter the reader completes.
+        self._wifi_query_lock = threading.Lock()
+        self._wifi_waiter = None
         self._write_lock = threading.Lock() # one NDJSON line on the wire at a time
         self._serial = None
         self._sock = None
@@ -656,7 +661,7 @@ class Bridge:
     # limit: _dispatch clamps every `drive` that arrives on the bridge socket.
     # Issue #192: the profile depends on the command's source class — AI
     # sources (brain, ai) use auto_profile, human sources (ui, cli) use
-    # human_profile. tankie-serial.py
+    # human_profile. tankie-serial
     # --raw (direct serial port) bypass the bridge and are not clamped. The
     # 250 ms keep-alive re-sends the CLAMPED values, so the ESP never sees an
     # over-limit value from a socket client.
@@ -758,6 +763,9 @@ class Bridge:
 
             elif mtype == "error":
                 self._on_error(msg)
+
+            elif mtype == "wifi":
+                self._on_wifi(msg)
 
             elif mtype == "watchdog":
                 log.warning("watchdog fired on ESP")
@@ -933,6 +941,26 @@ class Bridge:
                              "field": msg.get("field")})
         self.state.update(last_seq=msg.get("seq", 0))
 
+    def _on_wifi(self, msg):
+        """Reader thread: the ESP's reply to get_wifi (issue #199 part 2).
+
+        The reply has no id, so it completes the single get_wifi waiter, if
+        one is registered and not yet answered. A reply with no waiter (for
+        example after a timeout) is ignored. Only ssid, mode and ip are kept:
+        the reply never carries a password, and nothing else is copied.
+        """
+        fields = {}
+        for key in ("ssid", "mode", "ip"):
+            value = msg.get(key)
+            if not isinstance(value, str):
+                return  # malformed: no waiter is completed
+            fields[key] = value
+        with self._ack_lock:
+            waiter = self._wifi_waiter
+            if waiter is not None and waiter["reply"] is None:
+                waiter["reply"] = fields
+                waiter["event"].set()
+
     def _on_hello(self, msg):
         """Handle the ESP's hello handshake (reader thread, issue #144, #200).
 
@@ -1058,19 +1086,13 @@ class Bridge:
             return self._ack_result(cmd_name, sent, waiter)
 
     def _admin_cmd(self, c, cmd):
-        """get_wifi / reboot (issue #56). Caller holds _mode_lock and has
-        checked the source (issue #193).
+        """reboot (issue #56). Caller holds _mode_lock and has checked the
+        source (issue #193).
 
-        These are not acked by the firmware: they keep their fire-and-forget
-        replies. reboot deliberately reboots the ESP. set_wifi is handled by
-        _set_wifi() (issue #178).
+        Not acked by the firmware: it keeps its fire-and-forget reply. reboot
+        deliberately reboots the ESP. set_wifi and get_wifi have their own
+        handlers (_set_wifi, _get_wifi).
         """
-        if c == "get_wifi":
-            # Issue #56: query the current WiFi state (ssid/mode/ip, no password).
-            self._send_line({"cmd": "get_wifi"})
-            self.state.update(last_command={"cmd": "get_wifi"})
-            return {"ok": True, "note": "response arrives as a wifi line in the state stream"}
-
         # reboot
         # Issue #56: reboot the ESP on demand (a Pi-only agent can restart
         # the tank without power-cycling). Tolerate the expected link drop.
@@ -1147,6 +1169,47 @@ class Bridge:
                     "code": reply.get("error_code"), "field": reply.get("field")}
         return result
 
+    def _get_wifi(self, src):
+        """get_wifi (issue #56, returned data since issue #199 part 2).
+
+        Sends the query and waits (bounded by ack_timeout_ms) for the ESP's
+        wifi reply, which the reader completes through _on_wifi(). The reply
+        is {"ok": true, "ssid", "mode", "ip"} (no password). On a timeout or
+        a dead link it is ok:false.
+
+        Lock order: _wifi_query_lock is taken first and is never held by the
+        reader. _mode_lock covers the gate and the write only; the wait for the
+        reply holds no bridge lock.
+        """
+        with self._wifi_query_lock:
+            waiter = {"cmd": "get_wifi", "event": threading.Event(), "reply": None}
+            with self._ack_lock:
+                self._wifi_waiter = waiter
+            try:
+                with self._mode_lock:
+                    if not (src == "ui" or (src == "cli" and self._maintenance)):
+                        return self._reject(
+                            "get_wifi is not allowed from src=%s (needs ui, or cli with maintenance mode on)"
+                            % src)
+                    sent = self._send_line({"cmd": "get_wifi"})
+                    if sent:
+                        self.state.update(last_command={"cmd": "get_wifi"})
+                if not sent:
+                    return {"ok": False, "error": "serial link down — command not sent",
+                            "code": "link_down"}
+                timeout_s = max(0.0, int(self.cfg.get("ack_timeout_ms", 500))) / 1000.0
+                waiter["event"].wait(timeout_s)
+                with self._ack_lock:
+                    reply = waiter["reply"]
+            finally:
+                with self._ack_lock:
+                    self._wifi_waiter = None
+        if reply is None:
+            return {"ok": False,
+                    "error": "no wifi reply from ESP within %d ms" % int(timeout_s * 1000),
+                    "code": "timeout"}
+        return dict(reply, ok=True)
+
     def _set_ota_auth(self, src, cmd):
         """set_ota_auth (issue #201): send the ESP its OTA login, id-correlated.
 
@@ -1207,11 +1270,12 @@ class Bridge:
         command was NOT confirmed.
 
         set_wifi and set_ota_auth come through here too (issue #178, #201).
-        Commands that the firmware does not ack (get_wifi, reboot; the reboot
-        is deliberate) keep their fire-and-forget replies and do not.
+        get_wifi has its own wait for the wifi line (_get_wifi, issue #199).
+        reboot is not acked by the firmware and keeps its fire-and-forget reply.
         """
         if not sent:
-            return {"ok": False, "error": "serial link down — command not sent"}
+            return {"ok": False, "error": "serial link down — command not sent",
+                    "code": "link_down"}
 
         timeout_s = max(0.0, int(self.cfg.get("ack_timeout_ms", 500))) / 1000.0
         waiter["event"].wait(timeout_s)
@@ -1220,7 +1284,8 @@ class Bridge:
         if reply is None:
             return {"ok": False,
                     "error": "no ack from ESP within %d ms"
-                             % int(timeout_s * 1000)}
+                             % int(timeout_s * 1000),
+                    "code": "timeout"}
         if reply["ok"]:
             return {"ok": True, "seq": reply["seq"]}
         return {"ok": False,
@@ -1403,6 +1468,11 @@ class Bridge:
             # Issue #178: acked by the ESP. The same gate as the other admin
             # commands (checked inside _set_wifi, under _mode_lock).
             return self._set_wifi(src, cmd)
+
+        elif c == "get_wifi":
+            # Issue #199 (part 2): returns the ESP's wifi reply. Same gate as the
+            # other admin commands (checked inside _get_wifi, under _mode_lock).
+            return self._get_wifi(src)
 
         elif c == "set_ota_auth":
             # Issue #201: the same gate as the other admin commands (checked

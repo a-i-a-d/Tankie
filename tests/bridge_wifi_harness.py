@@ -12,7 +12,8 @@
 #     an over-long line are refused before anything is written.
 #   - the ack is awaited outside _mode_lock.
 #   - gating is unchanged: ui, or cli with maintenance; never brain or ai.
-#   - get_wifi and reboot keep their fire-and-forget replies.
+#   - get_wifi returns the ESP's wifi reply (ssid/mode/ip, no password); a
+#     timeout is ok:false; reboot keeps its fire-and-forget reply (issue #199).
 #
 # Usage: python3 tests/bridge_wifi_harness.py
 import importlib.util
@@ -23,6 +24,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 
 failures = []
@@ -177,12 +179,73 @@ res = b._dispatch({"cmd": "set_wifi"})
 check(res.get("ok") is False and "error" in res, "error returned: " + repr(res))
 check(len(sent) == 0, "no line sent: " + repr(sent))
 
-# --- T5: get_wifi ------------------------------------------------------------
-print("T5: get_wifi dispatches the query line (fire-and-forget)")
+# --- T5: get_wifi returns the ESP's wifi reply (issue #199 part 2) ----------
+print("T5: get_wifi returns the ESP's wifi reply (ssid, mode, ip; no password)")
 sent.clear()
-res = b._dispatch({"cmd": "get_wifi"})
-check(res.get("ok") is True, "ok: " + repr(res))
+bg = make_bridge("wifi-get", ack_timeout_ms=300)
+
+
+def _answer_wifi(obj):
+    # The firmware's wifi line has no id; the reader gets it like any other line.
+    sent.append(obj)
+    bg._on_wifi({"type": "wifi", "ssid": SSID, "mode": "sta", "ip": "192.168.178.126"})
+    return True
+
+
+bg._send_line = _answer_wifi
+res = bg._dispatch({"cmd": "get_wifi"})
+check(res == {"ok": True, "ssid": SSID, "mode": "sta", "ip": "192.168.178.126"},
+      "get_wifi returns the data: " + repr(res))
 check(sent and wire(sent[-1]) == {"cmd": "get_wifi"}, "get_wifi line: " + repr(sent))
+check(bg._wifi_waiter is None, "waiter cleared after the reply")
+
+print("T5b: a wifi reply that carries extra fields (e.g. a password) is cut down")
+b2 = make_bridge("wifi-extra", ack_timeout_ms=300)
+
+
+def _answer_wifi_extra(obj):
+    b2._on_wifi({"type": "wifi", "ssid": "n", "mode": "ap", "ip": "10.0.0.1",
+                 "password": SECRET})
+    return True
+
+
+b2._send_line = _answer_wifi_extra
+res = b2._dispatch({"cmd": "get_wifi"})
+check(res.get("ok") is True and set(res) == {"ok", "ssid", "mode", "ip"},
+      "only ssid/mode/ip returned: " + repr(res))
+check(SECRET not in repr(res), "password not in the reply")
+
+print("T5c: no wifi reply -> ok:false after the timeout; a late reply is ignored")
+b3 = make_bridge("wifi-timeout", ack_timeout_ms=100)
+b3._send_line = lambda obj: True          # the ESP stays silent
+t0 = time.monotonic()
+res = b3._dispatch({"cmd": "get_wifi"})
+elapsed = time.monotonic() - t0
+check(res.get("ok") is False and "no wifi reply" in res.get("error", ""), "timeout reply: " + repr(res))
+check(0.05 <= elapsed < 2.0, "waited about the ack timeout: %.3fs" % elapsed)
+check(b3._wifi_waiter is None, "waiter cleared after the timeout")
+b3._on_wifi({"type": "wifi", "ssid": "late", "mode": "sta", "ip": "10.0.0.2"})  # no waiter: ignored
+check(b3._wifi_waiter is None, "late reply does not create a waiter")
+
+print("T5d: get_wifi does not disturb an acked command (set_wifi still acked)")
+b4 = make_bridge("wifi-mix", ack_timeout_ms=300)
+b4._send_line = lambda obj: True          # get_wifi times out, ack is never sent
+res = b4._dispatch({"cmd": "get_wifi"})
+check(res.get("ok") is False, "get_wifi timed out: " + repr(res))
+# A keep-alive style ack (no id) and a stray wifi line must not confirm set_wifi.
+b4._on_ack({"type": "ack", "seq": 9})
+res = b4._dispatch({"cmd": "set_wifi", "reset": True, "src": "ui"})
+check(res.get("ok") is False and "no ack" in res.get("error", ""),
+      "set_wifi still needs its own ack: " + repr(res))
+
+print("T5e: get_wifi is refused from brain/ai, nothing is sent")
+sent.clear()
+gate = make_bridge("wifi-gate")
+res = gate._dispatch({"cmd": "get_wifi", "src": "brain"})
+check(res.get("ok") is False and res.get("code") == "mode", "brain refused: " + repr(res))
+res = gate._dispatch({"cmd": "get_wifi", "src": "ai"})
+check(res.get("ok") is False and res.get("code") == "mode", "ai refused: " + repr(res))
+check(len(sent) == 0, "no line sent for refused sources: " + repr(sent))
 
 # --- T6: reboot --------------------------------------------------------------
 print("T6: reboot dispatches the reboot line (fire-and-forget)")
@@ -220,7 +283,8 @@ rb, esp = real_bridge("silent", mode="silent", ack_timeout_ms=100)
 res = rb._dispatch({"cmd": "set_wifi", "ssid": "tankie-lan", "pass": SECRET})
 check(res.get("ok") is False and "no ack" in res.get("error", ""),
       "timeout reply: " + repr(res))
-check("code" not in res, "a timeout carries no ESP code: " + repr(res))
+# Issue #199 (part 2): the bridge's own "timeout" code (not an ESP error code).
+check(res.get("code") == "timeout", "a timeout is coded 'timeout' (no ESP error code): " + repr(res))
 
 print("A4: the link drops after a successful ack (the reboot) -> still ok:true")
 rb, esp = real_bridge("drop", mode="ack", drop_after_ack=True)

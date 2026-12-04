@@ -10,7 +10,7 @@
 #   * Python deps -> /usr/local/lib/tankie/venv (requirements.txt, pip)
 #   * state + data dirs (/var/lib/tankie, /var/lib/tankie/brain)
 #   * config -> /etc/tankie/brain.yaml (install only if absent;
-#     pass --reset-config to replace it, with a timestamped backup)
+#     pass --reset-config to replace it, with a backup named <file>.bak.XXXXXX)
 #   * systemd unit (enable; started only when its prerequisites are present)
 #
 # Safe to re-run: every step is idempotent. Re-running after a code change

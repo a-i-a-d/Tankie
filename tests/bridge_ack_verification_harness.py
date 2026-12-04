@@ -27,7 +27,7 @@
 #  12. pan / tilt / pan-rel / tilt-rel / center / sweep / stop with ack
 #      -> ok:true each (the full acked command set)
 #  13. pan out-of-range (ESP error)        -> ok:false (surfaced)
-#  14. get_wifi / set_wifi / reboot        -> still fire-and-forget ok:true
+#  14. get_wifi / set_wifi / reboot        -> get_wifi waits for its wifi line; set_wifi acked; reboot ok:true
 #  15. timeout is bounded (ack_timeout_ms honoured, ~10x faster to fail)
 #  16. (issue #137) a stale keep-alive ack (no id) cannot confirm a later
 #      out-of-range pan: the ESP error for that command is reported
@@ -298,13 +298,14 @@ res = b._dispatch({"cmd": "pan", "angle": 199})
 check(res.get("ok") is False, "ok is False: %r" % res)
 check("pan" in res.get("error", ""), "field surfaced: %r" % res)
 
-# --- T14: get_wifi / reboot stay fire-and-forget ok:true; set_wifi is acked --
-print("T14: get_wifi / reboot -> ok:true (unacked by firmware); set_wifi -> acked (issue #178)")
+# --- T14: get_wifi needs a wifi reply; reboot is fire-and-forget; set_wifi is acked --
+print("T14: get_wifi waits for its wifi reply (silent ESP -> ok:false); reboot -> ok:true; set_wifi -> acked (issue #178, #199)")
 b = make_bridge()
 with b._serial_lock:
     b._serial = FakeSerial()
 res = b._dispatch({"cmd": "get_wifi"})
-check(res.get("ok") is True, "get_wifi ok: %r" % res)
+check(res.get("ok") is False and "no wifi reply" in res.get("error", ""),
+      "get_wifi with no wifi line -> ok:false: %r" % res)
 with b._serial_lock:
     b._serial = FakeESP(b)
 res = b._dispatch({"cmd": "set_wifi", "ssid": "tankie-lan", "pass": "hunter2"})

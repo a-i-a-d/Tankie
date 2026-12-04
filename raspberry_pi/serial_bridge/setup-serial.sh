@@ -10,7 +10,7 @@
 #   * daemon -> /usr/local/lib/tankie/bridge.py
 #   * CLI  -> /usr/local/bin/tankie-serial
 #   * config -> /etc/tankie/serial_bridge.yaml (install only if absent;
-#     pass --reset-config to force-reinstall, with a timestamped backup)
+#     pass --reset-config to force-reinstall, with a backup named <file>.bak.XXXXXX)
 #   * systemd unit (enable + restart)
 #
 # Safe to re-run: every step is idempotent.

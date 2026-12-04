@@ -344,7 +344,8 @@ ok "each installer hands its editable file to the UI user (brain/bridge 0644, ui
 if grep -nE 'share_config_with_ui' "${INSTALLERS[@]}" "${setup_sh}" | grep -E 'mediamtx|flash\.env|ESP_ENV'; then
   fail "a root-only file in /etc/tankie is handed to the UI user (see above)"
 fi
-if grep -nE 'chown|chgrp' "${setup_sh}" "${INSTALLERS[@]}" | grep -E 'ESP_ENV|mediamtx|flash\.env|\$\{CONF\}'; then
+# chown root:root (flash.env, issue #199 part 2) keeps a file root's; only a hand-over is refused.
+if grep -nE 'chown|chgrp' "${setup_sh}" "${INSTALLERS[@]}" | grep -E 'ESP_ENV|mediamtx|flash\.env|\$\{CONF\}' | grep -vE 'chown root:root'; then
   fail "an installer changes the owner of a root-only /etc/tankie file (see above)"
 fi
 grep -qE '^chown "\$\{TANKIE_SER_RUN_USER\}:\$\{TANKIE_SER_RUN_USER\}" "\$\{TANKIE_SER_CONF\}"' "${setup_sh}" \
@@ -415,6 +416,18 @@ write_line="$(grep -nF 'mv -f -- "${ESP_ENV_TMP}"' "${setup_sh}" | head -1 | cut
 [ "${link_line}" -lt "${write_line}" ] || fail "setup.sh must refuse a symlinked flash.env before writing it"
 ok "setup.sh refuses a symlinked flash.env and writes it through a root temp file"
 
+# flash.env holds OTA_PASS (issue #199, part 2): root:root 0600, new and existing.
+grep -qF 'chmod 0600 "${ESP_ENV_TMP}"' "${setup_sh}" \
+  || fail "setup.sh must write flash.env as 0600 (OTA_PASS may be in it)"
+if grep -qE 'chmod 0644 "\$\{ESP_ENV' "${setup_sh}"; then
+  fail "setup.sh must not write flash.env as 0644"
+fi
+grep -qF 'chown root:root "${ESP_ENV_TMP}"' "${setup_sh}" \
+  || fail "setup.sh must give the new flash.env temp file to root:root"
+grep -qF 'chown root:root "${ESP_ENV}"' "${setup_sh}" && grep -qF 'chmod 0600 "${ESP_ENV}"' "${setup_sh}" \
+  || fail "setup.sh must fix the owner and mode of an existing flash.env on every run"
+ok "setup.sh writes flash.env root:root 0600 and fixes an existing one"
+
 # flash.env is sourced by four scripts: each uses the same guard function.
 GUARD_SCRIPTS=(raspberry_pi/build.sh raspberry_pi/flash_serial.sh raspberry_pi/flash_ota.sh tests/manual/flash_ota_test.sh)
 extract_guard() { sed -n '/^load_system_flash_env() {/,/^}/p' "$1"; }
@@ -454,10 +467,20 @@ if [ -n "$(guard_mark "${gdir}/missing.env")" ]; then rm -rf "${gdir}"; fail "a 
 if [ "$(id -u)" -ne 0 ]; then
   if [ -n "$(guard_mark "${gdir}/user.env")" ]; then rm -rf "${gdir}"; fail "a flash.env not owned by root was sourced"; fi
   ok "load_system_flash_env ignores a symlink and a file not owned by root (as $(id -un))"
+  # A 0600 root file is unreadable to a non-root run: the guard warns and skips it.
+  printf 'TANKIE_GUARD_MARK=secret\n' > "${gdir}/private.env"
+  chmod 0000 "${gdir}/private.env"
+  if [ -n "$(guard_mark "${gdir}/private.env")" ]; then rm -rf "${gdir}"; fail "an unreadable flash.env was sourced"; fi
+  unread_msg="$( (unset TANKIE_GUARD_MARK; eval "${ref_guard}"; load_system_flash_env "${gdir}/private.env") 2>&1 )"
+  case "${unread_msg}" in
+    *"cannot read it"*) ;;
+    *) rm -rf "${gdir}"; fail "an unreadable flash.env must print a warning (got: ${unread_msg})" ;;
+  esac
+  ok "load_system_flash_env skips an unreadable flash.env with a warning (as $(id -un))"
 else
   ok "load_system_flash_env ignores a symlink (root run: the not-root-owned case is skipped)"
 fi
 rm -rf "${gdir}"
 
-echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197, #199, #199 follow-up)"
+echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197, #199, #199 follow-up, #199 part 2)"
 

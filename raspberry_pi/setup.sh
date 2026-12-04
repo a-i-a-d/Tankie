@@ -39,8 +39,8 @@
 # Usage:
 #   sudo bash setup.sh
 #   sudo bash setup.sh --reset-config   # also replaces /etc/tankie/serial_bridge.yaml
-#                                       # and /etc/tankie/brain.yaml (each backed up,
-#                                       # timestamped)
+#                                       # and /etc/tankie/brain.yaml (each backed up to
+#                                       # a mktemp name: <file>.bak.XXXXXX)
 #
 # The script is idempotent — safe to re-run to re-apply the configuration.
 # ---------------------------------------------------------------------------
@@ -349,12 +349,18 @@ if [ ! -f "${ESP_ENV}" ]; then
 TANKIE_SKETCH_DIR=${CHECKOUT}/tankie
 TANKIE_FLASH_DIR=/var/lib/tankie/flash
 ENVEOF
-  chmod 0644 "${ESP_ENV_TMP}"
+  # Issue #199 (part 2): OTA_PASS may be in this file, so only root may read it.
+  chown root:root "${ESP_ENV_TMP}"
+  chmod 0600 "${ESP_ENV_TMP}"
   mv -f -- "${ESP_ENV_TMP}" "${ESP_ENV}"
   log "ESP8266 env written: ${ESP_ENV} (TANKIE_SKETCH_DIR=${CHECKOUT}/tankie)"
 else
   log "ESP8266 env already present: ${ESP_ENV} (left untouched)"
 fi
+# Keep the mode private on every run, also for a file an older setup.sh wrote
+# as 0644 (issue #199, part 2). Only the mode and owner change; the content stays.
+chown root:root "${ESP_ENV}"
+chmod 0600 "${ESP_ENV}"
 
 # --- 8b. install the serial bridge (issue #53) ------------------------------
 # The Pi-side serial control link to the ESP8266 (bridge.py daemon + CLI),

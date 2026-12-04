@@ -24,7 +24,14 @@ MAX_REPLY_BYTES = 64 * 1024
 
 
 class BridgeUnavailable(Exception):
-    """The bridge could not answer. ``str(exc)`` is safe to show to a client."""
+    """The bridge could not answer. ``str(exc)`` is safe to show to a client.
+
+    ``timed_out`` is True when the socket exchange ran past ``timeout_s``.
+    """
+
+    def __init__(self, message: str, *, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.timed_out = timed_out
 
 
 async def send_command(
@@ -45,7 +52,7 @@ async def send_command(
     try:
         return await asyncio.wait_for(_exchange(socket_path, line), timeout=timeout_s)
     except asyncio.TimeoutError as exc:
-        raise BridgeUnavailable(f"bridge timeout after {timeout_s}s") from exc
+        raise BridgeUnavailable(f"bridge timeout after {timeout_s}s", timed_out=True) from exc
     except OSError as exc:
         raise BridgeUnavailable(f"bridge unreachable: {type(exc).__name__}") from exc
 
