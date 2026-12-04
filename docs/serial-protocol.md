@@ -68,6 +68,34 @@ ESP on demand (so an agent with only serial access can reboot the tank without
 power-cycling). `set_wifi`, `get_wifi` and `reboot` have been part of the
 protocol since proto 1.
 
+**`set_wifi` reply (issue #178).** The ESP acks a `set_wifi` (save or
+`reset:true`) after it has stored the config and before its delayed reboot, so
+the bridge waits for that ack like it does for a drive. The bridge replies:
+
+- `{"ok":true,"note":"config stored — ESP will reboot to apply"}` after the ack.
+  A link drop after the ack is the expected reboot and still gives `ok:true`.
+- `{"ok":false,"error":"ESP rejected set_wifi: code=… field=…","code":…,"field":…}`
+  when the ESP answers with an `error` (`missing`, `range` or `overflow`). Nothing
+  is stored and the ESP does not reboot.
+- `{"ok":false,"error":"no ack from ESP within N ms"}` when no reply comes in
+  time. The config is not confirmed, so the caller must check with `get_wifi`.
+
+The password is never echoed in a reply, a log line or `state.json`.
+
+**Encoding (issue #178).** `ssid` and `pass` may contain UTF-8 (for example
+`Café`). The bridge sends them as raw UTF-8 bytes, not `\uXXXX` escapes. The
+firmware copies the bytes as they arrive and does not decode `\uXXXX`, so an
+escape would be stored as the text `uXXXX`. Only `\"` and `\\` are escapes the
+firmware decodes; the firmware refuses any other escape in `ssid` and `pass`
+with `range`. The bridge refuses control characters (0x00–0x1f and 0x7f) in
+`ssid`, `pass`, `ip` and `gateway` before sending, with
+`{"ok":false,"code":"range","field":…}`, because the firmware cannot decode an
+escape for them. A `set_wifi` line over the 255-byte limit below is refused
+before sending with `{"ok":false,"code":"overflow"}`. The ESP caps `ssid` and
+`pass` at 64 bytes each (the EEPROM blob), so a longer UTF-8 value gets `range`.
+An `ssid` of 80 bytes or more does not fit the firmware's read buffer and is
+reported as `missing`.
+
 `set_ota_auth` (issue #201) sets the login for the OTA routes (HTTP Basic on
 ElegantOTA `/update`, `/ota/start`, `/ota/upload` and on `/ota/powersave`;
 ElegantOTA leaves `/ota/metadata` unguarded, see `docs/ota.md`). `user` is 1–32 printable ASCII
@@ -164,7 +192,9 @@ ESP discards the whole line up to its newline, emits
 `{"type":"error","seq":N,"code":"overflow"}` (no `field`), and does not apply
 the command. The `seq` is the ESP's last applied seq, as for other errors. The
 Pi bridge treats it like any other error: it reports the rejection, and the
-next line is read normally.
+next line is read normally. The bridge refuses a `set_wifi` line that would be
+over the limit (after UTF-8 encoding and with its `id`) before sending it, with
+`code:"overflow"` (issue #178).
 
 ## Steer sign convention
 

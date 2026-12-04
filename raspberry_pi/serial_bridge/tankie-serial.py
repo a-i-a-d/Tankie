@@ -19,6 +19,10 @@ Usage:
   tankie-serial.py wifi --ssid tankie-lan --pass hunter2 [--ip 192.168.178.126 --gateway 192.168.178.1]   (issue #56)
   tankie-serial.py wifi --reset          # clear the stored WiFi config; the OTA login is kept (issue #56, #201)
   tankie-serial.py wifi                  # query current ssid/mode/ip (issue #56)
+                                         # wifi is acked by the ESP (issue #178): the reply is
+                                         # ok:false when the ESP rejects the config. ssid/pass
+                                         # may be UTF-8 (sent as raw bytes); control characters
+                                         # and a line over 255 bytes are refused.
   tankie-serial.py reboot                # reboot the ESP on demand (issue #56)
   tankie-serial.py ota-auth --user Tankie   # set the ESP OTA login (issue #201); the
                                          # password is prompted (no echo) or read from
@@ -72,6 +76,14 @@ def check_printable_ascii(name, value):
         sys.exit(f"{name} must be printable ASCII only (0x20-0x7e)")
 
 
+def check_wifi_text(name, value):
+    """Exit with an error if a set_wifi string has a control character (0x00-0x1f,
+    0x7f). The firmware cannot decode an escape for one, so it would be stored
+    wrong (issue #178). Non-ASCII UTF-8 is allowed. The value is never echoed."""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        sys.exit(f"{name} must not contain control characters")
+
+
 def read_ota_password():
     """Read the OTA password from the terminal (no echo) or from one line of
     stdin. It is never a command-line argument, so `ps` cannot show it. It is
@@ -115,10 +127,14 @@ def send_raw(cfg, cmd):
     port = cfg["serial_port"]
     if not os.path.exists(port):
         sys.exit(f"serial port {port} not found")
+    # Issue #178: non-ASCII stays raw UTF-8 (the firmware copies the bytes), so
+    # an SSID with an umlaut is not stored as \uXXXX escapes.
+    data = json.dumps(cmd, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(data) > 255:   # the firmware's line limit (issue #158); the daemon adds an id
+        sys.exit("command line is over 255 bytes (ssid/pass too long)")
     s = serial.Serial(port, cfg["baud"], timeout=1.0)
     s.reset_input_buffer()
-    line = json.dumps(cmd, separators=(",", ":")) + "\n"
-    s.write(line.encode())
+    s.write(data + b"\n")
     s.flush()
     # Read the response (ack / error / state) for ~1 s.
     resp = b""
@@ -240,6 +256,9 @@ def main():
                 cmd["ip"] = args.ip
             if args.gateway is not None:
                 cmd["gateway"] = args.gateway
+            for name in ("ssid", "pass", "ip", "gateway"):
+                if name in cmd:
+                    check_wifi_text("--" + name, cmd[name])   # the flag names match
         else:
             cmd = {"cmd": "get_wifi"}
     elif args.cmd == "reboot":

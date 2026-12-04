@@ -561,3 +561,45 @@ TEST(set_ota_auth_accepts_quote_and_backslash_escapes) {
   wifiCfgOtaAuthOrDefault(&user, &pass);
   CHECK(pass == "a\"b\\c");
 }
+
+// ---------------------------------------------------------------------------
+// Issue #178: set_wifi string fields use the same escape rule as set_ota_auth.
+// jsonGetString() would store "\u00e4" as "u00e4", so it is refused; the bridge
+// sends UTF-8 raw, which the firmware copies as is.
+// ---------------------------------------------------------------------------
+TEST(set_wifi_rejects_unicode_escape_in_ssid_and_pass) {
+  resetWifi();
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie\\u00e4\",\"pass\":\"hunter2\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"ssid\""));
+  CHECK(!capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+  CHECK(!proto.rebootPending());
+  WifiCfg out;
+  CHECK(!wifiCfgLoad(&out));   // nothing stored
+
+  resetWifi();
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie-lan\",\"pass\":\"p\\u00e4ss\"}");
+  CHECK(capturedContains("\"code\":\"range\",\"field\":\"pass\""));
+  CHECK(!proto.rebootPending());
+  CHECK(!wifiCfgLoad(&out));
+}
+
+TEST(set_wifi_accepts_raw_utf8_ssid) {
+  resetWifi();
+  // "Caf\xC3\xA9-LAN" as raw UTF-8 bytes (what the bridge sends).
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"Caf\xC3\xA9-LAN\",\"pass\":\"p\xC3\xA4ss\"}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.ssid == "Caf\xC3\xA9-LAN");
+  CHECK(out.pass == "p\xC3\xA4ss");
+}
+
+// \" and \\ decode to a quote and a backslash in set_wifi too.
+TEST(set_wifi_accepts_quote_and_backslash_escapes) {
+  resetWifi();
+  proto.injectLine("{\"cmd\":\"set_wifi\",\"ssid\":\"tankie\",\"pass\":\"a\\\"b\\\\c\"}");
+  CHECK(capturedHasLine("{\"type\":\"ack\",\"seq\":1}"));
+  WifiCfg out;
+  CHECK(wifiCfgLoad(&out));
+  CHECK(out.pass == "a\"b\\c");
+}

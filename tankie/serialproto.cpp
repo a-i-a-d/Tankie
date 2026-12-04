@@ -425,6 +425,31 @@ static bool validIpv4(const char* ip) {
 // set_wifi / get_wifi / reboot (issue #56)
 // ---------------------------------------------------------------------------
 
+// Issue #201 (review), #178: jsonGetString() keeps only the character after a
+// backslash, so "\u00e4" would be stored as "u00e4" and "\t" as "t". For the
+// set_ota_auth and set_wifi string fields only the escapes \" and \\ are
+// accepted (the bridge's JSON encoder produces only these for a quote and a
+// backslash). Any other escape, or a value that is not a string, returns false,
+// and the caller answers range.
+static bool jsonStringEscapesOk(const char* json, const char* key) {
+  const char* k = SerialProto::findTopLevelKey(json, key);
+  if (!k) return false;
+  const char* p = k + strlen(key) + 2;   // past the key's closing quote
+  while (*p == ' ' || *p == '\t') p++;
+  if (*p != ':') return false;
+  p++;
+  while (*p == ' ' || *p == '\t') p++;
+  if (*p != '"') return false;
+  for (p++; *p && *p != '"'; p++) {
+    if (*p == '\\') {
+      const char e = p[1];
+      if (e != '"' && e != '\\') return false;   // any other escape: refuse
+      p++;                                         // skip the escaped character
+    }
+  }
+  return *p == '"';
+}
+
 void SerialProto::handleSetWifi(const char* line) {
   // Issue #56: store the WiFi config in the EEPROM sector (wificfg.h) and
   // reboot to apply - the exact same path the config portal uses. A
@@ -459,6 +484,9 @@ void SerialProto::handleSetWifi(const char* line) {
     emitError("missing", "ssid");
     return;
   }
+  // Issue #178: refuse escapes other than \" and \\ (see jsonStringEscapesOk).
+  if (hasSsid && !jsonStringEscapesOk(line, "ssid")) { emitError("range", "ssid"); return; }
+  if (hasPass && !jsonStringEscapesOk(line, "pass")) { emitError("range", "pass"); return; }
   // Enforce the same caps as the EEPROM blob (wificfg.h).
   if (strlen(ssid) > WIFICFG_MAX_SSID) { emitError("range", "ssid"); return; }
   if (strlen(pass) > WIFICFG_MAX_PASS) { emitError("range", "pass"); return; }
@@ -505,30 +533,6 @@ void SerialProto::handleGetWifi() {
 // set_ota_auth (issue #201)
 // ---------------------------------------------------------------------------
 
-// Issue #201 (review): jsonGetString() keeps only the character after a
-// backslash, so "\u00e4" would be stored as "u00e4" and "\t" as "t". For the
-// OTA fields only the escapes \" and \\ are accepted (the bridge's JSON encoder
-// produces only these for a quote and a backslash). Any other escape, or a
-// value that is not a string, returns false, and the caller answers range.
-static bool otaJsonFieldEscapesOk(const char* json, const char* key) {
-  const char* k = SerialProto::findTopLevelKey(json, key);
-  if (!k) return false;
-  const char* p = k + strlen(key) + 2;   // past the key's closing quote
-  while (*p == ' ' || *p == '\t') p++;
-  if (*p != ':') return false;
-  p++;
-  while (*p == ' ' || *p == '\t') p++;
-  if (*p != '"') return false;
-  for (p++; *p && *p != '"'; p++) {
-    if (*p == '\\') {
-      const char e = p[1];
-      if (e != '"' && e != '\\') return false;   // any other escape: refuse
-      p++;                                         // skip the escaped character
-    }
-  }
-  return *p == '"';
-}
-
 void SerialProto::handleSetOtaAuth(const char* line) {
   // Store the OTA login in the EEPROM config blob and apply it now (no reboot).
   // Never print or echo user/pass: the reply is only an ack or an error.
@@ -541,8 +545,8 @@ void SerialProto::handleSetOtaAuth(const char* line) {
   if (!findTopLevelKey(line, "password")) { emitError("missing", "password"); return; }
   if (!jsonGetString(line, "password", pass, sizeof(pass))) { emitError("range", "password"); return; }
 
-  if (!otaJsonFieldEscapesOk(line, "user")) { emitError("range", "user"); return; }
-  if (!otaJsonFieldEscapesOk(line, "password")) { emitError("range", "password"); return; }
+  if (!jsonStringEscapesOk(line, "user")) { emitError("range", "user"); return; }
+  if (!jsonStringEscapesOk(line, "password")) { emitError("range", "password"); return; }
   if (!otaUserValid(user)) { emitError("range", "user"); return; }
   if (!otaPassValid(pass)) { emitError("range", "password"); return; }
 

@@ -50,6 +50,11 @@ still reads its Wi-Fi fields; it has no OTA login, so the defaults apply.
 > The `set_wifi` / `get_wifi` serial commands write to this **same** sector —
 > see [serial-protocol.md](serial-protocol.md) — so the web and serial config
 > paths behave identically.
+>
+> A serial `set_wifi` is acked by the ESP (issue #178): the Pi reports success
+> only after the ESP has stored the config, and reports the ESP's `missing`,
+> `range` or `overflow` rejection otherwise. An SSID or password with umlauts is
+> sent as UTF-8 and stored byte for byte, the same as the portal stores it.
 
 ---
 
