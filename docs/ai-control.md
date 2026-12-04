@@ -41,6 +41,21 @@ what). The AI drives the tank **through the Pi serial bridge** (see
   range; the AI tools already use relative moves (`up`/`down`/`left`/`right`/
   `center`) around the 90-degree center position.
 
+## Running the brain as a service (issue #191)
+
+On the Pi the brain (`python3 -m brain`) runs as `tankie-brain.service`, next
+to the serial bridge (`tankie-serial.service`). `raspberry_pi/setup.sh` installs it. Its config is
+`/etc/tankie/brain.yaml`, so **restart it after every config change**:
+
+```bash
+sudo systemctl restart tankie-brain   # apply /etc/tankie/brain.yaml (and new code)
+systemctl status tankie-brain         # is it running?
+journalctl -u tankie-brain -f         # logs
+```
+
+Install details, start/stop and the startup rules are in
+[raspberry_pi/README.md](../raspberry_pi/README.md#ai-brain-service-issue-191).
+
 ## Configuration (issue #16)
 
 No network endpoints are hard-coded in the AI code.

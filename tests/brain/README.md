@@ -34,6 +34,7 @@ regardless of where pytest is invoked from.
   env var > `brain.yaml` > built-in defaults; missing/corrupt/non-dict YAML
   falls back to defaults without raising; nested `auto_profile`/`timeouts`;
   the committed `conf/brain.yaml` loads and is sane.
+  (issue #191) `test_config_path.py`: `TANKIE_BRAIN_CONFIG` selects the brain.yaml the systemd unit reads.
 - `localai_client.LocalAIClient` (issue #73, T2) — every endpoint
   (`health` / `chat` / `detect` / `depth` / `transcribe` / `speak`) through an
   injectable `httpx.MockTransport` + a fake `openai` client: exact request

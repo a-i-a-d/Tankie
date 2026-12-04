@@ -1,0 +1,41 @@
+# Tankie AI brain (reflex + deliberation loops) — issue #191 (#69 T12).
+#
+# Installed system-wide by raspberry_pi/brain/setup-brain.sh:
+#   package -> /usr/local/lib/tankie/brain/   (run from /usr/local/lib/tankie)
+#   venv    -> /usr/local/lib/tankie/venv/    (Python deps, PEP 668 safe)
+#   config  -> /etc/tankie/brain.yaml         (read via TANKIE_BRAIN_CONFIG)
+#
+#   systemctl restart tankie-brain   # needed after every brain.yaml change
+#   systemctl status tankie-brain
+#   journalctl -u tankie-brain -f
+[Unit]
+Description=Tankie AI brain (reflex + deliberation loops)
+Documentation=https://github.com/a-i-a-d/Tankie/issues/191
+After=network-online.target tankie-serial.service mediamtx.service
+Wants=network-online.target tankie-serial.service
+
+[Service]
+Type=simple
+# Same user as the serial bridge (tankie-serial.service).
+User=pi
+Group=pi
+# The package parent dir must be on sys.path for `python3 -m brain`.
+WorkingDirectory=/usr/local/lib/tankie
+Environment=TANKIE_BRAIN_CONFIG=/etc/tankie/brain.yaml
+# Flush log lines to the journal as they are written.
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/lib/tankie/venv/bin/python -m brain
+# The brain is restarted on any exit: it never crashes on config or on a
+# missing LocalAI/camera (it logs and carries on), so a restart is always safe.
+Restart=always
+RestartSec=2
+# SIGTERM -> Brain.stop() sends a final `drive 0 0` before exiting.
+TimeoutStopSec=10
+KillMode=mixed
+
+# Hardening (best-effort on a Pi Zero)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
