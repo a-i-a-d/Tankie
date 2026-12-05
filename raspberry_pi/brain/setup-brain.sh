@@ -97,8 +97,11 @@ id -u "${RUN_USER}" >/dev/null 2>&1 || die "user '${RUN_USER}' does not exist (s
 if ! python3 -m venv --help >/dev/null 2>&1; then
   log "installing python3-venv …"
   if command -v apt-get >/dev/null 2>&1; then
-    (apt-get update && apt-get install -y --no-install-recommends python3-venv) \
-      || warn "apt-get install python3-venv failed"
+    # A failed index refresh is not fatal: install from the existing lists.
+    apt-get update || warn "apt-get update reported errors (continuing with the existing package lists)"
+    if ! apt-get install -y --no-install-recommends python3-venv; then
+      warn "apt-get install python3-venv failed"
+    fi
   else
     warn "apt-get not found — install python3-venv manually"
   fi
@@ -205,7 +208,10 @@ else
   warn "brain install incomplete — check ${PKG_DST}, ${VENV_DIR}, ${BRAIN_CONF}"
 fi
 
-log "done. Useful commands:"
-log "  systemctl status tankie-brain"
-log "  systemctl restart tankie-brain   (after editing ${BRAIN_CONF})"
-log "  journalctl -u tankie-brain -f"
+# setup.sh prints one combined summary at its end and sets this to "deferred".
+if [ "${TANKIE_SETUP_SUMMARY:-}" != "deferred" ]; then
+  log "done. Useful commands:"
+  log "  systemctl status tankie-brain"
+  log "  systemctl restart tankie-brain   (after editing ${BRAIN_CONF})"
+  log "  journalctl -u tankie-brain -f"
+fi

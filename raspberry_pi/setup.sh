@@ -119,6 +119,9 @@ SER_SETUP="${SCRIPT_DIR}/serial_bridge/setup-serial.sh"
 # (shared with the serial bridge), config in /etc/tankie/brain.yaml.
 TANKIE_BRAIN_UNIT="/etc/systemd/system/tankie-brain.service"
 BRAIN_SETUP="${SCRIPT_DIR}/brain/setup-brain.sh"
+UI_CLI="/usr/local/bin/tankie-ui"
+UI_CONF="/etc/tankie/ui.yaml"
+TANKIE_UI_UNIT="/etc/systemd/system/tankie-ui.service"
 
 # Forward --reset-config (if the caller passed it) into the serial-bridge and
 # brain installs. The brain config is backed up only by setup-brain.sh; the
@@ -132,6 +135,10 @@ for arg in "$@"; do
     *) : ;;
   esac
 done
+
+# The sub-installers print their own "Useful commands" lines unless this is set;
+# setup.sh prints one sorted summary at the end instead (see print_summary).
+export TANKIE_SETUP_SUMMARY=deferred
 
 # Log prefix scheme (one script -> one prefix, so every helper line can be
 # grep'ed by colour/word without knowing which script emitted it):
@@ -529,33 +536,93 @@ if command -v curl >/dev/null 2>&1; then
 fi
 
 log "Done."
-cat <<'EOF'
 
-Next steps / how to use:
-  * Human (low latency) :  http://<pi>:8889/cam/          (WebRTC player page)
-                           http://<pi>:8888/cam/index.m3u8 (LL-HLS)
-                           rtsp://<pi>:8554/cam
-  * AI capture          :  rtsp://<pi>:8554/cam_low        (H.264, OpenCV/ffmpeg)
-                           http://<pi>:8888/cam_low/index.m3u8
-  * Is a client online? :  curl -s http://127.0.0.1:9997/v3/paths/list
-  * Service status      :  systemctl status mediamtx
-  * Logs                :  journalctl -u mediamtx -f
-  * WiFi watchdog status:  systemctl status wlan0-watchdog.timer
-  * WiFi watchdog logs  :  journalctl -u wlan0-watchdog -f
-  * Disable the watchdog:  systemctl disable --now wlan0-watchdog.timer
-  * Build ESP8266 fw    :  tankie-build     (firmware + LittleFS data partition)
-  * Flash ESP8266 fw    :  tankie-flash        (USB/CH340, D1 Mini on /dev/ttyUSB0)
-  * Flash ESP8266 via OTA: tankie-flash-ota     (over WiFi, ElegantOTA)
-  * Test OTA from the Pi: tankie-flash-ota-test (joins the tankie-esp AP, runs the OTA, restores WiFi)
-  * Serial bridge status:   systemctl status tankie-serial
-  * Serial bridge logs     :  journalctl -u tankie-serial -f
-  * Drive the tank         :  tankie-serial drive --speed 50 --steer 0
-  * Show bridge state      :  tankie-serial state
-  * Stop the motors        :  tankie-serial stop
-  * AI brain status        :  systemctl status tankie-brain
-  * AI brain logs          :  journalctl -u tankie-brain -f
-  * AI brain restart       :  systemctl restart tankie-brain  (after editing /etc/tankie/brain.yaml)
+# --- final summary ----------------------------------------------------------
+# One block, printed last so the warnings above are read first. Sections are
+# fixed in order; text is plain (no emoji). Colour only on a terminal, so a
+# pipe or log file gets clean text. Every IPv4 address from hostname -I is
+# listed; <pi-ip> is shown only when there is none.
+print_summary() {
+  local bold="" reset="" yellow="" host="" port="" ip_list="" addr label first
+  local ip_arr=() ip="" cam_host
+  if [ -t 1 ]; then bold=$'\033[1m'; reset=$'\033[0m'; yellow=$'\033[1;33m'; fi
 
-Note: if you just enabled the camera for the first time, reboot once so the
-      camera driver loads and /dev/video0 appears.
-EOF
+  # section <title>: bold title over a plain dashed underline
+  section() {
+    printf '\n%s%s%s\n' "${bold}" "$1" "${reset}"
+    printf '%s\n' "${1//?/-}"
+  }
+
+  ip_list="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' || true)"
+  if [ -n "${ip_list}" ]; then
+    mapfile -t ip_arr <<< "${ip_list}"
+  fi
+  ip="${ip_arr[0]:-}"
+  cam_host="${ip:-<pi-ip>}"
+  host="$(hostname 2>/dev/null || true)"
+  host="${host%%.*}"   # short name: the mDNS name is <short>.local
+  host="${host:-raspberrypi}"
+  # The UI port comes from /etc/tankie/ui.yaml (default 8090).
+  port="$(sed -n 's/^port:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${UI_CONF}" 2>/dev/null | head -n 1 || true)"
+  port="${port:-8090}"
+
+  printf '\n'
+  log "Setup summary"
+
+  section "1. Web UI (start here)"
+  if [ -x "${UI_CLI}" ] && [ -f "${TANKIE_UI_UNIT}" ]; then
+    if [ "${#ip_arr[@]}" -eq 0 ]; then
+      printf '  %-14s %s\n' "URL" "http://<pi-ip>:${port}/   (no IPv4 address found: see hostname -I)"
+    else
+      first=1
+      for addr in "${ip_arr[@]}"; do
+        label=""
+        if [ "${first}" -eq 1 ]; then label="URL"; first=0; fi
+        printf '  %-14s http://%s:%s/\n' "${label}" "${addr}" "${port}"
+      done
+    fi
+    printf '  %-14s http://%s.local:%s/   (works where mDNS does)\n' "By name" "${host}" "${port}"
+    printf '  %-14s %s\n' "Login" "Tankie / Tankie (the default: change it on first use)"
+    printf '  %-14s %s\n' "Change login" "sudo tankie-ui set-password"
+    printf '  %-14s %s\n' "" "sudo systemctl restart tankie-ui   (after set-password)"
+  else
+    printf '  %sWARNING: the Pi UI is NOT installed (tankie-ui not found). Re-run: sudo bash %s%s\n' \
+      "${yellow}" "${UI_SETUP}" "${reset}"
+  fi
+
+  section "2. Camera / video streams"
+  printf '  %-22s %s\n' "Human, WebRTC" "http://${cam_host}:8889/cam/"
+  printf '  %-22s %s\n' "Human, LL-HLS" "http://${cam_host}:8888/cam/index.m3u8"
+  printf '  %-22s %s\n' "Human, RTSP" "rtsp://${cam_host}:8554/cam"
+  printf '  %-22s %s\n' "AI capture, RTSP" "rtsp://${cam_host}:8554/cam_low   (H.264, OpenCV/ffmpeg)"
+  printf '  %-22s %s\n' "AI capture, LL-HLS" "http://${cam_host}:8888/cam_low/index.m3u8"
+  printf '  %-22s %s\n' "Client online?" "curl -s http://127.0.0.1:9997/v3/paths/list"
+
+  section "3. Driving & ESP8266 firmware"
+  printf '  %-30s %s\n' "tankie-serial drive" "drive, e.g. --speed 50 --steer 0"
+  printf '  %-30s %s\n' "tankie-serial state" "show the bridge state"
+  printf '  %-30s %s\n' "tankie-serial stop" "stop the motors"
+  printf '  %-30s %s\n' "sudo tankie-build" "firmware + LittleFS data partition"
+  printf '  %-30s %s\n' "sudo tankie-flash" "flash over USB (CH340, /dev/ttyUSB0)"
+  printf '  %-30s %s\n' "sudo tankie-flash-ota" "flash over WiFi (ElegantOTA)"
+  printf '  %-30s %s\n' "sudo tankie-flash-ota-test" "joins the tankie-esp AP, runs the OTA, restores WiFi"
+  printf '  %-30s %s\n' "" "OTA login: Tankie / Tankie by default. Set OTA_USER and"
+  printf '  %-30s %s\n' "" "OTA_PASS (conf/flash.conf or /etc/tankie/flash.env); docs/ota.md"
+
+  section "4. Services (status / logs)"
+  printf '  %-18s %-38s %s\n' "Service" "Status" "Logs"
+  printf '  %-18s %-38s %s\n' "mediamtx" "systemctl status mediamtx" "journalctl -u mediamtx -f"
+  printf '  %-18s %-38s %s\n' "tankie-serial" "systemctl status tankie-serial" "journalctl -u tankie-serial -f"
+  printf '  %-18s %-38s %s\n' "tankie-brain" "systemctl status tankie-brain" "journalctl -u tankie-brain -f"
+  printf '  %-18s %-38s %s\n' "tankie-ui" "systemctl status tankie-ui" "journalctl -u tankie-ui -f"
+  printf '  %-18s %-38s %s\n' "wlan0-watchdog" "systemctl status wlan0-watchdog.timer" "journalctl -u wlan0-watchdog -f"
+  printf '  %-18s %s\n' "Disable watchdog" "sudo systemctl disable --now wlan0-watchdog.timer"
+  printf '  %-18s %s\n' "Restart a service" "sudo systemctl restart <service>   (after editing its config)"
+  printf '  %-18s %s\n' "Config files" "/etc/tankie/: mediamtx.yml, serial_bridge.yaml, brain.yaml, ui.yaml, flash.env"
+
+  section "5. Notes"
+  printf '  %s\n' "If you just enabled the camera for the first time, reboot once so the"
+  printf '  %s\n' "camera driver loads and /dev/video0 appears."
+}
+print_summary
+

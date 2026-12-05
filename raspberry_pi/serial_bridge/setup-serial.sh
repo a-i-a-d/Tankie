@@ -84,9 +84,12 @@ fi
 # --- 1. dependencies --------------------------------------------------------
 log "installing Python dependencies (pyserial, pyyaml) — apt first, pip fallback …"
 if command -v apt-get >/dev/null 2>&1; then
-  (apt-get update && \
-   apt-get install -y --no-install-recommends python3-serial python3-yaml) \
-    || warn "apt-get install failed — will try pip"
+  # A failed index refresh (e.g. one mirror 404) is not fatal: the existing
+  # package lists are still usable, so the install runs regardless.
+  apt-get update || warn "apt-get update reported errors (continuing with the existing package lists)"
+  if ! apt-get install -y --no-install-recommends python3-serial python3-yaml; then
+    warn "apt-get install failed — will try pip"
+  fi
 else
   warn "apt-get not found — falling back to pip"
 fi
@@ -161,8 +164,11 @@ UDEV
 udevadm control --reload-rules >/dev/null 2>&1 || true
 udevadm trigger >/dev/null 2>&1 || true
 
-log "done. Useful commands:"
-log "  systemctl status tankie-serial"
-log "  journalctl -u tankie-serial -f"
-log "  tankie-serial state"
-log "  tankie-serial drive --speed 50 --steer 0"
+# setup.sh prints one combined summary at its end and sets this to "deferred".
+if [ "${TANKIE_SETUP_SUMMARY:-}" != "deferred" ]; then
+  log "done. Useful commands:"
+  log "  systemctl status tankie-serial"
+  log "  journalctl -u tankie-serial -f"
+  log "  tankie-serial state"
+  log "  tankie-serial drive --speed 50 --steer 0"
+fi
