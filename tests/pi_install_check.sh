@@ -498,6 +498,14 @@ done
 for f in raspberry_pi/flash_ota.sh raspberry_pi/flash_serial.sh; do
   grep -qF 'command -v tankie-build' "$f" || fail "$f must find build.sh as tankie-build on PATH when installed"
 done
+# issue #201 follow-up: the ESP refuses Basic auth, so the OTA scripts send Digest
+# credentials through a curl config file (-K), never an Authorization: Basic header.
+for f in raspberry_pi/flash_ota.sh tests/manual/flash_ota_test.sh; do
+  grep -qE 'Authorization: Basic|base64 -w0|-H "@' "$f" \
+    && fail "$f must not send Basic auth (the ESP refuses it): use digest + curl -K"
+  grep -qF 'digest\n' "$f" || fail "$f must write 'digest' to the curl config file"
+done
+ok "the OTA scripts send Digest auth through a curl config file, not Basic"
 grep -qF 'command -v tankie-flash-ota' tests/manual/flash_ota_test.sh \
   || fail "flash_ota_test.sh must find flash_ota.sh as tankie-flash-ota on PATH when installed"
 ok "installed flash helpers: flash.conf and build.sh lookups, setup.sh installs /etc/tankie/flash.conf"

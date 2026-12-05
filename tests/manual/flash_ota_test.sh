@@ -213,19 +213,28 @@ root_ap_scan() {
 # means the firmware is still the old 3.x library and the OTA would fail.
 verify_endpoints() {
   local label="$1"
-  local ep code ok=0 fail=0 auth_hdr
-  # ElegantOTA (/ota/*, /update) needs the OTA login (issue #201). The header
-  # goes in a 0600 temp file, so the password stays out of the process list.
-  auth_hdr="$(mktemp)"
-  chmod 600 "${auth_hdr}"
+  local ep code ok=0 fail=0 auth_cfg cred
+  # ElegantOTA (/ota/*, /update) needs the OTA login (issue #201). The ESP
+  # challenges with Digest and refuses Basic on this stack, so curl runs with
+  # `digest`. The credentials go in a 0600 curl config file read with -K, so
+  # the password stays out of the process list.
+  # shellcheck disable=SC2153  # OTA_PASS comes from flash.conf (sourced above)
+  case "${OTA_USER}${OTA_PASS}" in
+    *$'\n'*|*$'\r'*) die "OTA_USER and OTA_PASS must not contain a newline or carriage return" ;;
+  esac
+  auth_cfg="$(mktemp)"
+  chmod 600 "${auth_cfg}"
   # shellcheck disable=SC2064  # expand now: the file name is fixed
-  trap "rm -f '${auth_hdr}'" RETURN
+  trap "rm -f '${auth_cfg}'" RETURN
   # shellcheck disable=SC2153  # OTA_USER/OTA_PASS come from flash.conf (sourced above)
-  printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "${OTA_USER}" "${OTA_PASS}" | base64 -w0)" > "${auth_hdr}"
+  cred="${OTA_USER}:${OTA_PASS}"
+  cred="${cred//\\/\\\\}"   # curl config quoting: escape \ and " inside "..."
+  cred="${cred//\"/\\\"}"
+  printf 'digest\nuser = "%s"\n' "${cred}" > "${auth_cfg}"
   log "${label}: verifying endpoints at ${OTA_BASE} …"
   for ep in "/" "/ota/metadata" "/update"; do
     local -a auth=()
-    case "${ep}" in /ota/*|/update) auth=(-H "@${auth_hdr}") ;; esac
+    case "${ep}" in /ota/*|/update) auth=(-K "${auth_cfg}") ;; esac
     code="$(curl "${auth[@]}" -s -o /dev/null -w '%{http_code}' --max-time 8 "${OTA_BASE}${ep}" 2>/dev/null)" || code="000"
     if [ "${code}" = "200" ]; then
       ok=$((ok+1)); log "  [OK]   ${ep} -> ${code}"

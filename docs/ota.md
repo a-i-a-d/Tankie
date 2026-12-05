@@ -40,11 +40,20 @@ need to find the sketch. Run those helpers with `sudo`, or set the four variable
 the environment.
 
 The login guards `/update`, `/ota/start`, `/ota/upload` and `/ota/powersave`.
+The ESP challenges with **HTTP Digest** (`WWW-Authenticate: Digest realm="asyncesp"`).
+On the stack the firmware is built with (ElegantOTA 4.0.0 + ESPAsyncWebServer 3.1.0)
+it rejects **Basic** credentials with 401 even when they are correct. Seen on a real
+device on `/ota/powersave` (`curl -u user:pass` gets 401, `curl --digest -u user:pass`
+gets 200); the `ota/start` 401 in the bug report has the same cause but was not
+re-tested with Digest on hardware. So the scripts must send Digest. `flash_ota.sh` and `tests/manual/flash_ota_test.sh` pass the
+login to curl through a 0600 config file (`digest` and `user = "…"`, read with `-K`),
+so the password does not appear in the process list.
 `/ota/metadata` is **not** guarded by ElegantOTA: it returns hardware info and
 flash/sketch sizes without a login (nothing can be flashed through it). This
 was read from the upstream ElegantOTA source (`master`), not checked against
 4.0.0 on hardware; `tests/manual/flash_ota_test.sh` checks that an
 unauthenticated `/ota/upload` is refused with 401.
+`tests/ota_digest_mock_test.py` runs `flash_ota.sh` offline against a Digest mock.
 
 In the Arduino IDE, select **Sketch → Export Compiled Binary**. The exported
 `.bin` file will end up in the `tankie/build` folder. Upload it
