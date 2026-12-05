@@ -17,35 +17,37 @@
 
   <main>
     <section role="tabpanel" id="panel-control" aria-labelledby="tab-control" class="panel">
-      <div class="video">
-        <iframe id="video" title="Camera" allow="autoplay" src="about:blank"></iframe>
-      </div>
+      <div class="stage">
+        <div class="stage-main">
+          <div class="video">
+            <iframe id="video" title="Camera" allow="autoplay" src="about:blank"></iframe>
+          </div>
 
-      <div class="banner" id="role" role="status" aria-live="polite">connecting…</div>
-      <button type="button" id="takeover" class="takeover" hidden>Take over drive</button>
-      <div class="banner" id="cam-role" role="status" aria-live="polite">camera: connecting…</div>
-      <button type="button" id="takeover-camera" class="takeover" hidden>Take over camera</button>
+          <div class="banner" id="role" role="status" aria-live="polite">connecting…</div>
+          <button type="button" id="takeover" class="takeover" hidden>Take over drive</button>
+          <div class="banner" id="cam-role" role="status" aria-live="polite">camera: connecting…</div>
+          <button type="button" id="takeover-camera" class="takeover" hidden>Take over camera</button>
+        </div>
 
-      <div class="grid">
-        <div class="card">
+        <div class="card stick-card drive-card">
           <h2>Drive</h2>
-          <div class="joystick" id="drive-stick" aria-label="Drive joystick" role="slider" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">
+          <div class="joystick" id="drive-stick" tabindex="0" aria-label="Drive joystick" role="slider" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">
             <div class="knob" id="drive-knob"></div>
           </div>
           <p class="readout" id="drive-readout">speed 0 · steer 0</p>
         </div>
 
-        <div class="card">
+        <div class="card stick-card camera-card">
           <h2>Camera</h2>
-          <label class="slider">Pan <span id="pan-value">–</span>
-            <input type="range" id="pan" min="0" max="180" value="90" disabled>
-          </label>
-          <label class="slider">Tilt <span id="tilt-value">–</span>
-            <input type="range" id="tilt" min="0" max="180" value="90" disabled>
-          </label>
+          <div class="joystick" id="camera-stick" tabindex="0" aria-label="Camera joystick: pan and tilt, arrow keys to aim" role="slider" aria-valuemin="0" aria-valuemax="180" aria-valuenow="90" aria-valuetext="pan 90, tilt 90" aria-disabled="true">
+            <div class="knob" id="camera-knob"></div>
+          </div>
+          <p class="readout" id="cam-readout">pan 90 · tilt 90</p>
           <button type="button" id="center" disabled>Center</button>
         </div>
+      </div>
 
+      <div class="grid">
         <div class="card">
           <h2>Modes</h2>
           <p class="label">Drive</p>
