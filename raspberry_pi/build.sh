@@ -102,7 +102,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # one that is group/world-writable is ignored with a warning. setup.sh writes it
 # 0600 (issue #199 part 2: OTA_PASS may be in it), so a run as a non-root user
 # cannot read it: that is a warning, and the file is skipped. Then OTA_USER and
-# OTA_PASS come from conf/flash.conf or the environment. The same check is in
+# OTA_PASS come from the environment (flash.conf supplies only defaults). The same check is in
 # every script that sources it (tests/pi_install_check.sh keeps them equal).
 # shellcheck disable=SC2120  # the optional path is for the guard test
 load_system_flash_env() {   # [path]
@@ -111,7 +111,7 @@ load_system_flash_env() {   # [path]
   if [ -L "${f}" ] || [ ! -f "${f}" ]; then
     why="not a regular file"
   elif [ ! -r "${f}" ]; then
-    printf 'warning: not reading %s: this user cannot read it (run with sudo, or set TANKIE_SKETCH_DIR, TANKIE_FLASH_DIR, OTA_USER and OTA_PASS in the environment or conf/flash.conf)\n' "${f}" >&2
+    printf 'warning: not reading %s: this user cannot read it (run with sudo, or set TANKIE_SKETCH_DIR, TANKIE_FLASH_DIR, OTA_USER and OTA_PASS in the environment)\n' "${f}" >&2
     return 0
   else
     owner="$(stat -c %u "${f}" 2>/dev/null)" || owner=""

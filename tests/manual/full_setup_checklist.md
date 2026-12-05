@@ -71,6 +71,8 @@ toolchain first (see the prerequisites in
   ```bash
   grep -n '^OTA_USER\|^OTA_PASS' raspberry_pi/conf/flash.conf
   ```
+  On the tank, the installed helpers read `/etc/tankie/flash.conf` instead (check it with
+  `grep -n '^OTA_USER\|^OTA_PASS' /etc/tankie/flash.conf`).
   Expected: `OTA_USER="${OTA_USER:-Tankie}"` and `OTA_PASS="${OTA_PASS:-Tankie}"`.
   Change both in section 10. Do not put a new password in the repo file.
   If it fails: the file differs from `main`. Check the branch you have checked out.
@@ -469,7 +471,9 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
   If it fails: a field error names the rule (no `:` in the user, printable ASCII only, password 4–64).
   A `[mode]` tag means the bridge refused the request (the UI is not allowed for this source).
 - [ ] **Set the new login for the flash scripts.** `flash_ota.sh` takes the login from one of these:
-  - `OTA_USER` and `OTA_PASS` in `raspberry_pi/conf/flash.conf`, in your checkout. Do not commit this file.
+  - `OTA_USER` and `OTA_PASS` in `/etc/tankie/flash.env` (root-only, `0600`, the place for the password).
+    `raspberry_pi/conf/flash.conf` (checkout) and `/etc/tankie/flash.conf` (`0644`) hold only non-secret defaults;
+    a checkout's `conf/flash.conf` wins over `/etc/tankie/flash.conf`.
   - Or, for one run, in the environment: `OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
     This keeps the password out of any file.
 
@@ -479,7 +483,7 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
   stat -c '%a %U:%G' /etc/tankie/flash.env          # expected: 600 root:root
   ```
   A flash script run as root reads it. A script run as another user (for example `pi`) prints
-  `warning: not reading /etc/tankie/flash.env` and takes the login from `flash.conf` or the environment.
+  `warning: not reading /etc/tankie/flash.env` and takes the login from the environment.
   Expected: the flash script uses the new values, and no `warning: ignoring` line appears.
 - [ ] **OTA flash works with the new login.** Use the ESP's address: its DHCP lease on
   your router, or `192.168.4.1` if the ESP is on the `tankie-esp` AP. `tankie-serial wifi`
@@ -576,7 +580,7 @@ Measures the software part of the control path. It never moves the tank. Read
 - [ ] **Known limit: the UI user can write the three editable configs (#219).** A root helper is planned.
   Until it lands, a compromised UI process can change `brain.yaml`, `serial_bridge.yaml` and `ui.yaml`.
 - [ ] **Known limit: `/etc/tankie/flash.env` is root-only, so a non-root run cannot read an OTA password in it.**
-  The flash scripts then warn and use `flash.conf` or the environment (section 10). Keep the login in one
+  The flash scripts then warn and use the environment (section 10). Keep the login in one
   place. See [OTA](../../docs/ota.md#upload-via-elegantota).
 
 ### Reporting results

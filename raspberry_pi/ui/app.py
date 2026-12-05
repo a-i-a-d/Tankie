@@ -346,7 +346,7 @@ def create_app(
         return _esp_response(reply, lambda: {
             "user": login["user"],
             "message": ("OTA login saved on the ESP. Update OTA_USER and OTA_PASS in "
-                        "/etc/tankie/flash.env (or flash.conf) to match, or flash_ota.sh "
+                        "/etc/tankie/flash.env (root-only, 0600) to match, or flash_ota.sh "
                         "will fail to log in."),
         })
 
