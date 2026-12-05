@@ -18,7 +18,7 @@ Arduino IDE:
 - click **Upload**
 
 ### Upload via ElegantOTA
-The OTA pages need a login (HTTP Basic, issue #201). The default is user
+The OTA pages need a login (HTTP Digest, issue #201). The default is user
 `Tankie`, password `Tankie`. **Change both defaults.** Set your own login with
 `tankie-serial ota-auth --user <name>` (see below; `tankie-serial` is the installed
 name of `raspberry_pi/serial_bridge/tankie-serial.py`). The Pi config tab's ESP card
