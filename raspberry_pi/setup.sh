@@ -435,8 +435,10 @@ else
   fi
   log "flash.conf already present: ${ESP_CONF} (left untouched — pass --reset-config to replace it)"
 fi
+# Owner root; strip group/world write only. A fresh install is already 0644
+# (install -m 0644 above); an admin's own mode (e.g. 0600) is kept.
 chown root:root "${ESP_CONF}"
-chmod 0644 "${ESP_CONF}"
+chmod go-w "${ESP_CONF}"
 
 # --- 8b. install the serial bridge (issue #53) ------------------------------
 # The Pi-side serial control link to the ESP8266 (bridge.py daemon + CLI),
@@ -638,8 +640,7 @@ print_summary() {
   printf '  %-30s %s\n' "sudo tankie-flash-ota" "flash over WiFi (ElegantOTA)"
   printf '  %-30s %s\n' "sudo tankie-flash-ota-test" "joins the tankie-esp AP, runs the OTA, restores WiFi"
   printf '  %-30s %s\n' "" "OTA login: Tankie / Tankie by default. Set OTA_USER and"
-  printf '  %-30s %s\n' "" "OTA_PASS in /etc/tankie/flash.conf, or in the root-only"
-  printf '  %-30s %s\n' "" "/etc/tankie/flash.env (0600, wins); docs/ota.md"
+  printf '  %-30s %s\n' "" "OTA_PASS in /etc/tankie/flash.env (root-only, 0600); docs/ota.md"
 
   section "4. Services (status / logs)"
   printf '  %-18s %-38s %s\n' "Service" "Status" "Logs"

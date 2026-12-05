@@ -260,7 +260,7 @@
               <input type="password" name="password_again" maxlength="64" autocomplete="new-password">
               <span class="err" data-error-for="password_again"></span></label>
             <p class="note">After saving, set <code>OTA_USER</code> and <code>OTA_PASS</code> to the same
-              values in <code>/etc/tankie/flash.conf</code> (or <code>/etc/tankie/flash.env</code>, which wins), or
+              values in <code>/etc/tankie/flash.env</code> (root-only, 0600), or
               <code>flash_ota.sh</code> cannot log in. The password is never shown again.</p>
             <div class="actions"><button type="submit">Save OTA login</button><span class="result" role="status"></span></div>
           </form>

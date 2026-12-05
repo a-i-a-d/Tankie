@@ -40,30 +40,43 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # Defaults live in flash.conf (issue #44 D, shared with flash_ota.sh). A value
 # already set in the environment wins over the flash.conf default, and the
 # system-wide /etc/tankie/flash.env (written by setup.sh) wins over both.
-# flash.conf is looked up in this order: $TANKIE_FLASH_CONF, conf/flash.conf next
-# to this script (a checkout), /etc/tankie/flash.conf (installed by setup.sh).
+FLASH_DIR="${SCRIPT_DIR}"   # the directory whose conf/ holds flash.conf
+# BEGIN flash.conf lookup (identical in flash_ota.sh, flash_serial.sh, flash_ota_test.sh)
+# flash.conf is looked up in this order: $TANKIE_FLASH_CONF, conf/flash.conf under
+# FLASH_DIR (the checkout), /etc/tankie/flash.conf (installed by setup.sh).
+# flash_conf_is_safe <path> [uid]: true only for a regular file, not a symlink, owned
+# by uid (default 0, root) and not group- or world-writable. The /etc copy is sourced
+# as root, so a non-root user must not be able to plant one there.
+flash_conf_is_safe() {
+  local f="$1" want="${2:-0}" mode
+  if [ -L "${f}" ] || [ ! -f "${f}" ]; then
+    return 1
+  fi
+  if [ "$(stat -c %u "${f}")" != "${want}" ]; then
+    return 1
+  fi
+  mode="$(stat -c %a "${f}")"
+  [ $(( 8#${mode} & 8#022 )) -eq 0 ]
+}
 SYSTEM_FLASH_CONF=/etc/tankie/flash.conf
 if [ -n "${TANKIE_FLASH_CONF:-}" ]; then
   FLASH_CONF="${TANKIE_FLASH_CONF}"
-elif [ -f "${SCRIPT_DIR}/conf/flash.conf" ]; then
-  FLASH_CONF="${SCRIPT_DIR}/conf/flash.conf"
+elif [ -f "${FLASH_DIR}/conf/flash.conf" ]; then
+  FLASH_CONF="${FLASH_DIR}/conf/flash.conf"
 else
   FLASH_CONF="${SYSTEM_FLASH_CONF}"
 fi
 if [ ! -f "${FLASH_CONF}" ]; then
-  FLASH_CONF_TRIED="${SCRIPT_DIR}/conf/flash.conf, ${SYSTEM_FLASH_CONF}"
+  FLASH_CONF_TRIED="${FLASH_DIR}/conf/flash.conf, ${SYSTEM_FLASH_CONF}"
   if [ -n "${TANKIE_FLASH_CONF:-}" ]; then
     FLASH_CONF_TRIED="TANKIE_FLASH_CONF=${TANKIE_FLASH_CONF}, ${FLASH_CONF_TRIED}"
   fi
   die "flash.conf not found (tried ${FLASH_CONF_TRIED}); run setup.sh or set TANKIE_FLASH_CONF"
 fi
-if [ "${FLASH_CONF}" = "${SYSTEM_FLASH_CONF}" ]; then
-  # It is sourced as root, so a non-root user must not be able to plant it.
-  if [ -L "${FLASH_CONF}" ] || [ "$(stat -c %u "${FLASH_CONF}")" != 0 ] \
-     || [ $(( 8#$(stat -c %a "${FLASH_CONF}") & 8#022 )) -ne 0 ]; then
-    die "${FLASH_CONF} is sourced as root: it must be a root-owned regular file, not group- or world-writable"
-  fi
+if [ "${FLASH_CONF}" = "${SYSTEM_FLASH_CONF}" ] && ! flash_conf_is_safe "${FLASH_CONF}"; then
+  die "${FLASH_CONF} is sourced as root: it must be a root-owned regular file, not a symlink, not group- or world-writable"
 fi
+# END flash.conf lookup
 # shellcheck disable=SC1091
 . "${FLASH_CONF}"
 # flash.env is sourced as shell code, so only root may be able to change it

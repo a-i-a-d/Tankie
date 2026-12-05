@@ -306,8 +306,9 @@ The Pi UI's **Config** tab edits the settings that are not live on the Control t
   the config. If the ESP cannot join the network, it starts its setup AP `tankie-esp`, and you can
   set Wi-Fi again from this card over the serial link.
 - **OTA password.** The form sends `set_ota_auth` with the user (1–32 printable ASCII, no `:`) and the
-  password (4–64 printable ASCII). Afterwards, set `OTA_USER` / `OTA_PASS` in `/etc/tankie/flash.conf`
-  (or in `/etc/tankie/flash.env`, which wins; use it if the password must stay private) to the same values, or `flash_ota.sh` cannot log in.
+  password (4–64 printable ASCII). Afterwards, set `OTA_USER` / `OTA_PASS` in `/etc/tankie/flash.env`
+  (root-only, `0600`) to the same values, or `flash_ota.sh` cannot log in. `/etc/tankie/flash.conf` is
+  world-readable (`0644`), so it holds only non-secret defaults.
 
 The UI checks the firmware's limits (`ui/esp.py`); the SSID is held to the 802.11 limit of 32 bytes. The bridge sends these commands as `src=ui`, which is
 allowed in any control mode. The passwords are never returned by any API and never logged.
@@ -425,10 +426,10 @@ OTA needs a login (issue #201). The default is `Tankie` / `Tankie` on the ESP
 and in `conf/flash.conf`. **Change the defaults.** Set the ESP login with
 `tankie-serial ota-auth --user <name>` (maintenance mode on; a Wi-Fi reset does not
 change the login, see [docs/ota.md](../docs/ota.md#forgotten-ota-password) for recovery), then set
-`OTA_USER` / `OTA_PASS` in `conf/flash.conf` (checkout), in `/etc/tankie/flash.conf`
-(installed by `setup.sh`, `0644`, so keep the password out of it), in the environment, or in `/etc/tankie/flash.env`
-(root-only, `0600`: the flash scripts read it when run as root; any other user gets a warning and
-the login comes from `flash.conf` or the environment). `flash.conf` is looked up as
+`OTA_USER` / `OTA_PASS` in `/etc/tankie/flash.env` (root-only, `0600`: the flash scripts read it
+when run as root; any other user gets a warning and the login comes from the
+environment), or in the environment for one run. `conf/flash.conf` (checkout) and
+`/etc/tankie/flash.conf` (installed, `0644`) hold only non-secret defaults. `flash.conf` is looked up as
 `$TANKIE_FLASH_CONF`, then `conf/flash.conf` next to the script, then `/etc/tankie/flash.conf`.
 `flash_ota.sh` sends the login as an `Authorization` header from a 0600 temp
 file, so it never shows in `ps`, and it does not print it. See
