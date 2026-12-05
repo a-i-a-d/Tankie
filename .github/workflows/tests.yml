@@ -223,6 +223,8 @@ jobs:
         run: bash tests/pi_install_check.sh
       - name: Run the wlan0-watchdog harness (issue #68)
         run: bash tests/wlan0_watchdog_harness.sh
+      - name: Run the OTA Digest-auth mock test (flash_ota.sh against a local ESP mock, issue #201)
+        run: python3 tests/ota_digest_mock_test.py
 
   platformio-build:
     runs-on: ubuntu-latest

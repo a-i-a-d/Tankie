@@ -15,6 +15,13 @@
 # After each successful upload the ESP auto-reboots (~2 s later) into the new
 # image, so this script waits for it to come back online before the next step.
 #
+# Login: the guarded routes and /ota/powersave challenge with HTTP Digest
+# (realm "asyncesp"). The ESP rejects Basic credentials (401) even when they
+# are correct on this firmware stack (ElegantOTA 4.0.0 + ESPAsyncWebServer
+# 3.1.0), so every authenticated call uses curl --digest, with the credentials
+# in a 0600 curl config file (see the OTA login block below). Do not switch
+# these calls to Basic auth.
+#
 # Configuration (flash.conf, shared with flash_serial.sh; env overrides win).
 # flash.conf is read from $TANKIE_FLASH_CONF if set, else conf/flash.conf next
 # to this script (a checkout), else /etc/tankie/flash.conf (installed by setup.sh).
@@ -140,17 +147,35 @@ load_system_flash_env() {   # [path]
 load_system_flash_env
 
 # --- OTA login (issue #201) -------------------------------------------------
-# ElegantOTA and /ota/powersave use HTTP Basic auth (default Tankie/Tankie).
-# The Authorization header goes into a 0600 temp file that curl reads with
-# `-H @file`, so the password never shows up in the process list. It is never
-# printed. The file is removed on exit.
+# ElegantOTA (/update, /ota/start, /ota/upload) and /ota/powersave challenge
+# with HTTP Digest (realm "asyncesp", default login Tankie/Tankie). On the
+# ESP8266 stack this is built for (ElegantOTA 4.0.0 + ESPAsyncWebServer 3.1.0)
+# the ESP rejects Basic credentials with 401 even when they are correct, so
+# every authenticated curl call below uses --digest. Digest needs the
+# credentials in curl, and they must not show up in the process list, so they
+# go into a 0600 curl config file (`digest` + `user = "..."`) that curl reads
+# with `-K`. The password is never printed. The file is removed on exit.
 case "${OTA_USER}" in
   *:*|"") die "OTA_USER must be non-empty and must not contain ':' (issue #201)" ;;
 esac
-OTA_AUTH_HDR="$(mktemp)"
-trap 'rm -f "${OTA_AUTH_HDR}"' EXIT
 # shellcheck disable=SC2153  # OTA_PASS comes from flash.conf (sourced above)
-printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "${OTA_USER}" "${OTA_PASS}" | base64 -w0)" > "${OTA_AUTH_HDR}"
+case "${OTA_USER}${OTA_PASS}" in
+  *$'\n'*|*$'\r'*) die "OTA_USER and OTA_PASS must not contain a newline or carriage return" ;;
+esac
+OTA_CURL_CFG="$(mktemp)"
+trap 'rm -f "${OTA_CURL_CFG}"' EXIT
+# curl config quoting: inside "..." only \ and " need a backslash.
+ota_cfg_quote() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "${s}"
+}
+# shellcheck disable=SC2153  # OTA_PASS comes from flash.conf (sourced above)
+{
+  printf 'digest\n'
+  printf 'user = "%s"\n' "$(ota_cfg_quote "${OTA_USER}:${OTA_PASS}")"
+} > "${OTA_CURL_CFG}"
 
 # Derive the OTA API base (scheme://host[:port]) from the portal URL.
 # Strip a trailing path (e.g. "/update"); a bare host (no path) is used as-is.
@@ -193,7 +218,7 @@ fi
 preflight_device() {
   log "checking the device at ${OTA_BASE} …"
   local meta
-  meta="$(curl -H "@${OTA_AUTH_HDR}" -fsS --max-time 8 "${OTA_BASE}/ota/metadata" 2>/dev/null)" \
+  meta="$(curl -K "${OTA_CURL_CFG}" -fsS --max-time 8 "${OTA_BASE}/ota/metadata" 2>/dev/null)" \
     || die "could not reach ${OTA_BASE}/ota/metadata — is the ESP on this network (AP or STA)?"
   log "device metadata: ${meta}"
 }
@@ -207,7 +232,7 @@ wait_for_reboot() {
   # 1) wait for it to go offline (grace period for the reboot to start).
   deadline=$(( $(date +%s) + 20 ))
   while [ "$(date +%s)" -lt "${deadline}" ]; do
-    if ! curl -H "@${OTA_AUTH_HDR}" -fsS --max-time 3 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
+    if ! curl -K "${OTA_CURL_CFG}" -fsS --max-time 3 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
       break
     fi
     sleep 1
@@ -215,7 +240,7 @@ wait_for_reboot() {
   # 2) wait for it to come back online.
   deadline=$(( $(date +%s) + OTA_REBOOT_TIMEOUT ))
   while [ "$(date +%s)" -lt "${deadline}" ]; do
-    if curl -H "@${OTA_AUTH_HDR}" -fsS --max-time 5 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
+    if curl -K "${OTA_CURL_CFG}" -fsS --max-time 5 "${OTA_BASE}/ota/metadata" >/dev/null 2>&1; then
       log "device is back online after the OTA reboot"
       return 0
     fi
@@ -238,12 +263,15 @@ ota_flash() {
   log "OTA ${mode}: uploading $(basename "${file}") (${size} bytes, md5 ${md5}${rate:+, rate-limited to ${rate}})"
 
   # Open the flash region (the device validates the MD5 before accepting data).
-  resp="$(curl -H "@${OTA_AUTH_HDR}" -sS -w $'\n%{http_code}' --max-time 15 \
+  resp="$(curl -K "${OTA_CURL_CFG}" -sS -w $'\n%{http_code}' --max-time 15 \
     "${OTA_BASE}/ota/start?mode=${mode}&hash=${md5}")"
   code="${resp##*$'\n'}"
   body="${resp%$'\n'*}"
   if [ "${code}" != "200" ]; then
     warn "ota/start failed (HTTP ${code}): ${body}"
+    if [ "${code}" = "401" ]; then
+      warn "login rejected: OTA_USER/OTA_PASS must match the ESP's OTA login (default Tankie/Tankie; change it with tankie-serial ota-auth)"
+    fi
     return 1
   fi
   log "ota/start OK"
@@ -257,7 +285,11 @@ ota_flash() {
   # completes reliably (verified live).
   local rate_args=()
   [ -n "${rate}" ] && rate_args=(--limit-rate "${rate}")
-  resp="$(curl -H "@${OTA_AUTH_HDR}" -sS -w $'\n%{http_code}' --max-time 600 \
+  # --digest: curl first sends an empty POST without credentials to get the
+  # 401 challenge (the file is not sent then), then sends the whole multipart
+  # body with the Digest response. --limit-rate applies to that second
+  # request (checked with curl 8.19.0 against tests/ota_digest_mock_test.py).
+  resp="$(curl -K "${OTA_CURL_CFG}" -sS -w $'\n%{http_code}' --max-time 600 \
     "${rate_args[@]}" \
     -F "file=@${file};type=application/octet-stream" \
     "${OTA_BASE}/ota/upload")"
@@ -308,7 +340,7 @@ OTA_UPLOAD_RATE="${OTA_UPLOAD_RATE:-40k}"
 ota_powersave() {
   local on="$1"
   local resp code
-  resp="$(curl -H "@${OTA_AUTH_HDR}" -sS -w $'\n%{http_code}' --max-time 5 \
+  resp="$(curl -K "${OTA_CURL_CFG}" -sS -w $'\n%{http_code}' --max-time 5 \
     "${OTA_BASE}/ota/powersave?on=${on}" 2>/dev/null)" || true
   code="${resp##*$'\n'}"
   if [ "${code}" = "200" ]; then

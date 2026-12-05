@@ -120,7 +120,7 @@ before sending with `{"ok":false,"code":"overflow"}`. The ESP caps `ssid` and
 An `ssid` of 80 bytes or more does not fit the firmware's read buffer and is
 reported as `missing`.
 
-`set_ota_auth` (issue #201) sets the login for the OTA routes (HTTP Basic on
+`set_ota_auth` (issue #201) sets the login for the OTA routes (HTTP Digest on
 ElegantOTA `/update`, `/ota/start`, `/ota/upload` and on `/ota/powersave`;
 ElegantOTA leaves `/ota/metadata` unguarded, see `docs/ota.md`). `user` is 1–32 printable ASCII
 characters with no `:`; `password` is 4–64 printable ASCII characters. It is
