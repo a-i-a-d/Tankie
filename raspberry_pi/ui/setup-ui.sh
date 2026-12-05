@@ -133,7 +133,10 @@ systemctl enable "${UI_SERVICE}" >/dev/null 2>&1 || warn "could not enable ${UI_
 log "starting ${UI_SERVICE} …"
 systemctl restart "${UI_SERVICE}" || warn "service failed to start (check: journalctl -u tankie-ui -n 50)"
 
-log "done. Useful commands:"
-log "  systemctl status tankie-ui"
-log "  journalctl -u tankie-ui -f"
-log "  sudo tankie-ui set-password     # change the login (then restart the service)"
+# setup.sh prints one combined summary at its end and sets this to "deferred".
+if [ "${TANKIE_SETUP_SUMMARY:-}" != "deferred" ]; then
+  log "done. Useful commands:"
+  log "  systemctl status tankie-ui"
+  log "  journalctl -u tankie-ui -f"
+  log "  sudo tankie-ui set-password     # change the login (then restart the service)"
+fi
