@@ -210,6 +210,9 @@ fi
 
 # --- 4. install configuration ----------------------------------------------
 log "Installing configuration to ${CONF}"
+# /etc/tankie may not exist on a fresh install. The later installers fix its
+# owner and mode (root:<user> 1775).
+mkdir -p "$(dirname "${CONF}")"
 install -m 0644 "${SRC_CONF}" "${CONF}"
 
 # --- 5. install + enable the systemd service -------------------------------
