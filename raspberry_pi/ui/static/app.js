@@ -173,8 +173,12 @@
     }
     pad.addEventListener("pointerup", onPointerEnd);
     pad.addEventListener("pointercancel", onPointerEnd);
-    // Focus leaving the pad ends a key hold (keyup never arrives).
-    pad.addEventListener("blur", release);
+    // Focus leaving the pad ends a key hold (keyup never arrives). A pointer
+    // drag is not affected (the other thumb may tap another control).
+    pad.addEventListener("blur", function () {
+      keysDown = {};
+      if (stick.held && stick.pointerId === null) release();
+    });
 
     pad.addEventListener("keydown", function (event) {
       var dir = KEY_DIR[event.key];
@@ -268,7 +272,6 @@
 
   var cameraStick = Stick($("camera-stick"), $("camera-knob"), { springBack: false, enabled: cameraEnabled });
   var camSent = { pan: 90, tilt: 90 };
-  var camBridge = { pan: null, tilt: null };  // bridge's reported angles, last render
 
   function angleOf(v) { return Math.round(90 + v * 90); }
   function axisOf(angle) { return (angle - 90) / 90; }
@@ -495,18 +498,15 @@
     $("center").disabled = !camOn;
 
     // The camera stick follows the bridge's pan/tilt when the user is not moving
-    // it. It syncs only when the bridge's value changed since the last render
-    // (a snapshot can report an older angle right after a send), and never while
-    // the user has a change that is not sent yet. While the camera is not
-    // controllable it always follows the bridge.
+    // it. It follows the bridge only while this browser cannot control the
+    // camera: the bridge's state broadcast is up to ~1.5 s old and would
+    // otherwise yank the stick back after a send. While we control the camera,
+    // the stick is the source of truth (Center resets it locally).
     var bs = (b && b.last_state) || {};
     var bPan = typeof bs.pan === "number" ? bs.pan : null;
     var bTilt = typeof bs.tilt === "number" ? bs.tilt : null;
-    var bridgeMoved = bPan !== camBridge.pan || bTilt !== camBridge.tilt;
-    camBridge = { pan: bPan, tilt: bTilt };
     var want = camWant();
-    var pending = want.pan !== camSent.pan || want.tilt !== camSent.tilt;
-    if (!cameraStick.held && bPan !== null && bTilt !== null && (!camOn || (bridgeMoved && !pending))) {
+    if (!cameraStick.held && bPan !== null && bTilt !== null && !camOn) {
       cameraStick.setPos(axisOf(bPan), -axisOf(bTilt));
       camSent = { pan: bPan, tilt: bTilt };
       want = camWant();
