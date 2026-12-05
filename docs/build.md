@@ -77,6 +77,11 @@ The ESP8266 core also bundles its own interrupt-driven Servo, so the `Servo.h`
 used by the sketch is the core's (the generic arduino-libraries Servo is for
 the arduino-cli path).
 
+On a Raspberry Pi set up with `raspberry_pi/setup.sh`, the first three rows
+(ElegantOTA 4.0.0, ESPAsyncTCP 1.2.4, ESPAsyncWebServer 3.1.0) are installed
+for root by `setup.sh`, and it warns if one is missing. The AsyncTCP row is
+ESP32-only, so the ESP8266 build does not need it.
+
 > **Build flag (all paths):** `ELEGANTOTA_USE_ASYNC_WEBSERVER=1` is **required**
 > — ElegantOTA and the core's built-in `WebServer` both define an `HTTP_GET`
 > enum, and this flag switches ElegantOTA to the async web stack to resolve the

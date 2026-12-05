@@ -201,7 +201,8 @@ jobs:
         run: |
           arduino-cli lib update-index
           arduino-cli lib install ElegantOTA@4.0.0   # pinned: flash_ota.sh needs the 4.x /ota/metadata API (issue #44 D)
-          arduino-cli lib install ESPAsyncWebServer
+          arduino-cli lib install ESPAsyncTCP@1.2.4   # pinned: same versions as raspberry_pi/setup.sh and docs/build.md
+          arduino-cli lib install ESPAsyncWebServer@3.1.0
           arduino-cli lib install AsyncTCP
           arduino-cli lib install Servo
       - name: Build firmware + data partition (raspberry_pi/build.sh)

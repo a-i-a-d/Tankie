@@ -21,8 +21,10 @@
 # restarts NetworkManager to bring it back — no reboot needed.
 #
 # And it installs the ESP8266 (D1 Mini) toolchain (arduino-cli + the esp8266
-# core, which ships the xtensa compiler, esptool, and mklittlefs) plus the
-# firmware helpers `tankie-build` and `tankie-flash` in /usr/local/bin, so a
+# core, which ships the xtensa compiler, esptool, and mklittlefs), the external
+# firmware libraries the sketch needs (ElegantOTA, ESPAsyncTCP, ESPAsyncWebServer,
+# pinned, installed for root), plus the firmware helpers `tankie-build` and
+# `tankie-flash` in /usr/local/bin, so a
 # fresh system can build (firmware + LittleFS data partition) and flash the
 # ESP from the Pi out of the box (see
 # https://github.com/a-i-a-d/Tankie/issues/21).
@@ -59,6 +61,11 @@ MEDIAMTX_SHA256="6a3aa635fb60ea9b8d566ec306f0a42ff1b6b52a3942bc2baffbe55880d4c3d
 # preflight. Section 7 installs this version so a fresh setup builds a firmware
 # the OTA flasher can talk to.
 ELEGANTOTA_VERSION="4.0.0"
+# The sketch also #includes ESPAsyncTCP.h and ESPAsyncWebServer.h, which are not
+# in the esp8266 core. Pinned to the versions docs/build.md and tankie/sketch.yaml
+# name. Section 7 installs them; build.sh fails without them.
+ESPASYNCTCP_VERSION="1.2.4"
+ESPASYNCWEBSERVER_VERSION="3.1.0"
 
 # arduino-cli release pinned to the same version CI uses (.github/workflows/
 # tests.yml, firmware-build). Installed from the release tarball, never from the
@@ -234,11 +241,13 @@ systemctl restart "${WATCHDOG_TIMER}"
 sleep 1
 
 # --- 7. install the ESP8266 toolchain (arduino-cli + esp8266 core) ---------
-# build.sh needs arduino-cli (to compile) and the esp8266 core (which ships the
+# build.sh needs arduino-cli (to compile), the esp8266 core (which ships the
 # xtensa toolchain, esptool for flash_serial.sh, and mklittlefs for the LittleFS data
-# partition). Install them on a fresh system so the ESP build/flash path is out
-# of the box. Best-effort: a network hiccup warns but does not abort the
-# mediamtx setup.
+# partition) and the external libraries the sketch includes (see ESP_LIBS below).
+# Install them on a fresh system so the ESP build/flash path is out of the box.
+# Best-effort: a network hiccup warns but does not abort the mediamtx setup;
+# a missing library is reported loudly, in section 7 and again at the end.
+ESP_LIBS_MISSING=()   # filled by the library check below; reported at the end
 ARDUINO_CLI="$(command -v arduino-cli || true)"
 if [ -z "${ARDUINO_CLI}" ]; then
   log "arduino-cli not found — installing ${ARDUINO_CLI_VERSION} to ${ARDUINO_CLI_BIN} …"
@@ -296,16 +305,42 @@ if [ -n "${ARDUINO_CLI}" ]; then
   log "Ensuring the esp8266 core is installed (arduino-cli core install esp8266:esp8266) …"
   "${ARDUINO_CLI}" core install esp8266:esp8266 \
     || warn "esp8266 core install failed — the ESP build/flash helpers will not work until you install it"
-  # Pin the ElegantOTA firmware library (issue #44 D). flash_ota.sh drives the
-  # 4.x HTTP API. arduino-cli resolves the library from the user
-  # (~/Arduino/libraries) or managed location, so this pin is what makes a
-  # fresh setup build a firmware the OTA flasher can talk to. Idempotent: a
-  # no-op at 4.0.0, an upgrade otherwise.
-  log "Pinning the ElegantOTA library to ${ELEGANTOTA_VERSION} (needed by flash_ota.sh) …"
+  # External libraries the sketch #includes (tankie/tankie.ino). Servo, EEPROM,
+  # LittleFS, FS and ESP8266WiFi come from the esp8266 core and are not listed.
+  # ElegantOTA is pinned to 4.x because flash_ota.sh drives the 4.x HTTP API
+  # (issue #44 D). Installed as root, so they land in /root/Arduino/libraries,
+  # which is where `sudo build.sh` looks. Idempotent: a re-run at the same
+  # version is a no-op.
+  ESP_LIBS=(
+    "ElegantOTA@${ELEGANTOTA_VERSION}"
+    "ESPAsyncTCP@${ESPASYNCTCP_VERSION}"
+    "ESPAsyncWebServer@${ESPASYNCWEBSERVER_VERSION}"
+  )
+  log "Installing the ESP firmware libraries (${ESP_LIBS[*]}) …"
   "${ARDUINO_CLI}" lib update-index 2>/dev/null \
-    || warn "could not refresh the library index — the ElegantOTA pin may use a cached index"
-  "${ARDUINO_CLI}" lib install "ElegantOTA@${ELEGANTOTA_VERSION}" \
-    || warn "ElegantOTA ${ELEGANTOTA_VERSION} install failed — run: arduino-cli lib install ElegantOTA@${ELEGANTOTA_VERSION}"
+    || warn "could not refresh the library index — the library pins may use a cached index"
+  for spec in "${ESP_LIBS[@]}"; do
+    "${ARDUINO_CLI}" lib install "${spec}" \
+      || warn "library ${spec} install failed — run: arduino-cli lib install ${spec}"
+  done
+  # Verify: an install that failed (or was skipped) must not stay silent.
+  # The pinned version must be in the "Installed" column of that library's row
+  # (not "Available": that column shows the pin even when an older copy is installed).
+  ESP_LIB_LIST="$("${ARDUINO_CLI}" lib list 2>/dev/null || true)"
+  for spec in "${ESP_LIBS[@]}"; do
+    name="${spec%@*}"
+    version="${spec#*@}"
+    if ! printf '%s\n' "${ESP_LIB_LIST}" | awk -v n="${name}" -v v="${version}" '
+         NR == 1 { col = 2; for (i = 2; i <= NF; i++) if ($i == "Installed") col = i; next }
+         $1 == n && $col == v { found = 1 }
+         END { exit !found }'; then
+      ESP_LIBS_MISSING+=("${spec}")
+      warn "MISSING library ${spec} — firmware build will fail (#include of ${name}). Fix: arduino-cli lib install ${spec}"
+    fi
+  done
+  if [ "${#ESP_LIBS_MISSING[@]}" -eq 0 ]; then
+    log "ESP firmware libraries present: ${ESP_LIBS[*]}"
+  fi
 fi
 
 # --- 8. install the ESP8266 build/flash helpers ----------------------------
@@ -461,6 +496,14 @@ if ls -d "${HOME}"/.arduino15/packages/esp8266/tools/mklittlefs/*/mklittlefs >/d
   log "esp8266 core + mklittlefs present (LittleFS data partition build ready)"
 else
   warn "esp8266 core / mklittlefs not found — the LittleFS data partition build will be skipped until you run: arduino-cli core install esp8266:esp8266"
+fi
+
+# Repeat a missing firmware library here too: the section 7 warning scrolls
+# past a long install log, and tankie-build fails without these.
+if [ "${#ESP_LIBS_MISSING[@]}" -gt 0 ]; then
+  for spec in "${ESP_LIBS_MISSING[@]}"; do
+    warn "ESP library NOT installed: ${spec} — tankie-build will fail. Run: sudo arduino-cli lib install ${spec}"
+  done
 fi
 
 # AI brain verify (issue #191): reports "not installed" when the brain step
