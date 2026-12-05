@@ -14,7 +14,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 
 | File | Purpose |
 |------|---------|
-| `setup.sh` | Idempotent installer. Downloads the pinned, self-contained `mediamtx` binary (now in `/usr/local/mediamtx`, config in `/etc/tankie/`), enables the CSI camera, and installs the streaming stack **plus the serial-bridge stack and the AI brain service** system-wide (daemon, CLI, config, unit — no repo checkout needed at runtime). Run with `sudo bash setup.sh` (add `--reset-config` to also replace `/etc/tankie/serial_bridge.yaml` and `/etc/tankie/brain.yaml`, backing up the current files to a `mktemp` name, `<file>.bak.XXXXXX`). |
+| `setup.sh` | Idempotent installer. Downloads the pinned, self-contained `mediamtx` binary (now in `/usr/local/mediamtx`, config in `/etc/tankie/`), enables the CSI camera, installs the ESP8266 toolchain and firmware libraries (`arduino-cli`, the esp8266 core, ElegantOTA, ESPAsyncTCP, ESPAsyncWebServer), and installs the streaming stack **plus the serial-bridge stack and the AI brain service** system-wide (daemon, CLI, config, unit — no repo checkout needed at runtime). Run with `sudo bash setup.sh` (add `--reset-config` to also replace `/etc/tankie/serial_bridge.yaml` and `/etc/tankie/brain.yaml`, backing up the current files to a `mktemp` name, `<file>.bak.XXXXXX`). |
 | `build.sh` | Build the ESP8266 (D1 Mini) firmware **and the LittleFS data partition** with arduino-cli (esp8266 core) → `tankie.ino.bin` + `tankie.ino.data.bin`. Run with `bash build.sh`. |
 | `flash_serial.sh` | Build (via `build.sh`) + flash the firmware **and the LittleFS data partition** + boot-verify the ESP8266 (D1 Mini) over USB (CH340 → `/dev/ttyUSB0`). Run with `bash flash_serial.sh`. |
 | `flash_ota.sh` | Flash the ESP8266 **over the air** (ElegantOTA over WiFi) — firmware + (by default) the LittleFS data partition. Run with `bash flash_ota.sh`. |
@@ -459,7 +459,10 @@ What `flash_serial.sh` does:
    `Battery Voltage: …` stream, proving the new firmware actually booted.
 
 `setup.sh` installs the toolchain (arduino-cli + the esp8266 core, which ships
-the xtensa compiler, esptool, and `mklittlefs`) and the helpers on a fresh
+the xtensa compiler, esptool, and `mklittlefs`), the external firmware libraries
+the sketch includes (ElegantOTA 4.0.0, ESPAsyncTCP 1.2.4, ESPAsyncWebServer 3.1.0,
+installed for root in `/root/Arduino/libraries`; it prints a warning for any that
+is missing) and the helpers on a fresh
 system as **`tankie-build`**, **`tankie-flash`**, **`tankie-flash-ota`** and
 **`tankie-flash-ota-test`** in `/usr/local/bin`, so the ESP can be built
 (firmware + LittleFS data partition) and flashed — over USB or over the air —
