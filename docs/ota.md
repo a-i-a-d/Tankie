@@ -23,14 +23,18 @@ The OTA pages need a login (HTTP Basic, issue #201). The default is user
 `tankie-serial ota-auth --user <name>` (see below; `tankie-serial` is the installed
 name of `raspberry_pi/serial_bridge/tankie-serial.py`). The Pi config tab's ESP card
 does the same with a form (issue #199, part 2).
-Then give `flash_ota.sh` the same values, either in `raspberry_pi/conf/flash.conf`
-(`OTA_USER` / `OTA_PASS`) in your checkout, without committing that file, or in the
-environment for one run: `OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
-`/etc/tankie/flash.env` also works. `setup.sh` writes it `root:root` mode `0600`, so
-only root can read the password there. The flash scripts read it only when they run
+Then give `flash_ota.sh` the same values. `flash.conf` is read from `$TANKIE_FLASH_CONF`
+if set, else `raspberry_pi/conf/flash.conf` in your checkout, else
+`/etc/tankie/flash.conf` (the installed copy that `setup.sh` writes). Set `OTA_USER` /
+`OTA_PASS` there, or in the environment for one run:
+`OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
+`/etc/tankie/flash.conf` is `root:root` mode `0644`, so anyone can read it: put the
+password in `/etc/tankie/flash.env` instead. `setup.sh` writes that `root:root` mode
+`0600`, so only root can read the password there. The flash scripts read it only when they run
 as root. A run as another user (for example `pi`) cannot read it: it prints a warning,
-skips the file, and takes `OTA_USER` / `OTA_PASS` from `conf/flash.conf` or the
-environment. Keep the login in one place so the two do not drift apart.
+skips the file, and takes `OTA_USER` / `OTA_PASS` from `flash.conf` or the
+environment. Keep the login in one place so the values do not drift apart. If you run
+from a checkout, the checkout's `conf/flash.conf` wins over `/etc/tankie/flash.conf`.
 `flash.env` also holds `TANKIE_SKETCH_DIR` and `TANKIE_FLASH_DIR`, which the helpers
 installed in `/usr/local/bin` (`tankie-build`, `tankie-flash`, `tankie-flash-ota`)
 need to find the sketch. Run those helpers with `sudo`, or set the four variables in

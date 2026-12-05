@@ -40,9 +40,9 @@
 #
 # Usage:
 #   sudo bash setup.sh
-#   sudo bash setup.sh --reset-config   # also replaces /etc/tankie/serial_bridge.yaml
-#                                       # and /etc/tankie/brain.yaml (each backed up to
-#                                       # a mktemp name: <file>.bak.XXXXXX)
+#   sudo bash setup.sh --reset-config   # also replaces /etc/tankie/serial_bridge.yaml,
+#                                       # /etc/tankie/brain.yaml and /etc/tankie/flash.conf
+#                                       # (each backed up to a mktemp name: <file>.bak.XXXXXX)
 #
 # The script is idempotent — safe to re-run to re-apply the configuration.
 # ---------------------------------------------------------------------------
@@ -94,6 +94,7 @@ ESP_FLASH_SCRIPT="/usr/local/bin/tankie-flash"
 ESP_FLASH_OTA_SCRIPT="/usr/local/bin/tankie-flash-ota"
 ESP_FLASH_OTA_TEST_SCRIPT="/usr/local/bin/tankie-flash-ota-test"
 ESP_ENV="/etc/tankie/flash.env"
+ESP_CONF="/etc/tankie/flash.conf"
 
 # Serial-bridge install locations (issue #53).
 TANKIE_SER_DIR="/usr/local/lib/tankie"
@@ -112,6 +113,7 @@ SRC_ESP_BUILD="${SCRIPT_DIR}/build.sh"
 SRC_ESP_FLASH="${SCRIPT_DIR}/flash_serial.sh"
 SRC_ESP_FLASH_OTA="${SCRIPT_DIR}/flash_ota.sh"
 SRC_ESP_FLASH_OTA_TEST="${SCRIPT_DIR}/../tests/manual/flash_ota_test.sh"
+SRC_ESP_CONF="${SCRIPT_DIR}/conf/flash.conf"
 SRC_SERIAL_YAML="${SCRIPT_DIR}/conf/serial_bridge.yaml"
 SER_SETUP="${SCRIPT_DIR}/serial_bridge/setup-serial.sh"
 
@@ -407,6 +409,35 @@ fi
 chown root:root "${ESP_ENV}"
 chmod 0600 "${ESP_ENV}"
 
+# flash.conf: the flash scripts' defaults. The installed copies run from
+# /usr/local/bin, where the checkout's conf/ is not next to them, so they read
+# /etc/tankie/flash.conf. Same policy as serial_bridge.yaml: installed only if
+# absent (admin edits survive a re-run); --reset-config backs it up and replaces it.
+# It is root-owned and 0644 (the flash scripts source it as root), so keep secrets
+# out of it: OTA_PASS belongs in flash.env, which is 0600.
+if [ "${RESET_CONFIG}" -eq 1 ] && { [ -e "${ESP_CONF}" ] || [ -L "${ESP_CONF}" ]; }; then
+  ESP_CONF_BAK="$(mktemp "${ESP_CONF}.bak.XXXXXX")"   # O_EXCL, root: no predictable name
+  cp -P --remove-destination -- "${ESP_CONF}" "${ESP_CONF_BAK}"   # -P: copy a symlink as a link, never its target
+  if [ -f "${ESP_CONF_BAK}" ] && [ ! -L "${ESP_CONF_BAK}" ]; then chmod 0644 -- "${ESP_CONF_BAK}"; fi
+  log "  flash.conf backed up to ${ESP_CONF_BAK}"
+  rm -f -- "${ESP_CONF}"
+fi
+if [ -L "${ESP_CONF}" ]; then
+  warn "removing symlink ${ESP_CONF}: only a root-owned regular file may be sourced as root"
+  rm -f -- "${ESP_CONF}"
+fi
+if [ ! -e "${ESP_CONF}" ]; then
+  install -m 0644 "${SRC_ESP_CONF}" "${ESP_CONF}"
+  log "flash.conf installed to ${ESP_CONF}"
+else
+  if [ ! -f "${ESP_CONF}" ] || [ "$(stat -c %u "${ESP_CONF}")" != 0 ]; then
+    die "${ESP_CONF} exists but is not a root-owned regular file; remove it and re-run setup.sh"
+  fi
+  log "flash.conf already present: ${ESP_CONF} (left untouched — pass --reset-config to replace it)"
+fi
+chown root:root "${ESP_CONF}"
+chmod 0644 "${ESP_CONF}"
+
 # --- 8b. install the serial bridge (issue #53) ------------------------------
 # The Pi-side serial control link to the ESP8266 (bridge.py daemon + CLI),
 # installed system-wide so the runtime does not depend on a repo checkout
@@ -607,7 +638,8 @@ print_summary() {
   printf '  %-30s %s\n' "sudo tankie-flash-ota" "flash over WiFi (ElegantOTA)"
   printf '  %-30s %s\n' "sudo tankie-flash-ota-test" "joins the tankie-esp AP, runs the OTA, restores WiFi"
   printf '  %-30s %s\n' "" "OTA login: Tankie / Tankie by default. Set OTA_USER and"
-  printf '  %-30s %s\n' "" "OTA_PASS (conf/flash.conf or /etc/tankie/flash.env); docs/ota.md"
+  printf '  %-30s %s\n' "" "OTA_PASS in /etc/tankie/flash.conf, or in the root-only"
+  printf '  %-30s %s\n' "" "/etc/tankie/flash.env (0600, wins); docs/ota.md"
 
   section "4. Services (status / logs)"
   printf '  %-18s %-38s %s\n' "Service" "Status" "Logs"
@@ -618,7 +650,7 @@ print_summary() {
   printf '  %-18s %-38s %s\n' "wlan0-watchdog" "systemctl status wlan0-watchdog.timer" "journalctl -u wlan0-watchdog -f"
   printf '  %-18s %s\n' "Disable watchdog" "sudo systemctl disable --now wlan0-watchdog.timer"
   printf '  %-18s %s\n' "Restart a service" "sudo systemctl restart <service>   (after editing its config)"
-  printf '  %-18s %s\n' "Config files" "/etc/tankie/: mediamtx.yml, serial_bridge.yaml, brain.yaml, ui.yaml, flash.env"
+  printf '  %-18s %s\n' "Config files" "/etc/tankie/: mediamtx.yml, serial_bridge.yaml, brain.yaml, ui.yaml, flash.conf, flash.env"
 
   section "5. Notes"
   printf '  %s\n' "If you just enabled the camera for the first time, reboot once so the"

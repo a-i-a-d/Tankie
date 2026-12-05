@@ -482,5 +482,106 @@ else
 fi
 rm -rf "${gdir}"
 
+# --- 12. installed flash helpers (setup.sh copies them to /usr/local/bin) ----
+# The installed copies have no conf/ or build.sh beside them, so they must find
+# flash.conf in /etc/tankie (or $TANKIE_FLASH_CONF) and build.sh on PATH.
+grep -qF 'ESP_CONF="/etc/tankie/flash.conf"' "${setup_sh}" \
+  || fail "setup.sh must install flash.conf to /etc/tankie/flash.conf"
+grep -qF 'install -m 0644 "${SRC_ESP_CONF}" "${ESP_CONF}"' "${setup_sh}" \
+  || fail "setup.sh must install conf/flash.conf to /etc/tankie/flash.conf (mode 0644)"
+grep -qF 'ESP_CONF_BAK="$(mktemp "${ESP_CONF}.bak.XXXXXX")"' "${setup_sh}" \
+  || fail "setup.sh --reset-config must back up flash.conf through mktemp"
+for f in raspberry_pi/flash_ota.sh raspberry_pi/flash_serial.sh tests/manual/flash_ota_test.sh; do
+  grep -qF 'SYSTEM_FLASH_CONF=/etc/tankie/flash.conf' "$f" || fail "$f must fall back to /etc/tankie/flash.conf"
+  grep -qF 'TANKIE_FLASH_CONF' "$f" || fail "$f must accept TANKIE_FLASH_CONF"
+done
+for f in raspberry_pi/flash_ota.sh raspberry_pi/flash_serial.sh; do
+  grep -qF 'command -v tankie-build' "$f" || fail "$f must find build.sh as tankie-build on PATH when installed"
+done
+grep -qF 'command -v tankie-flash-ota' tests/manual/flash_ota_test.sh \
+  || fail "flash_ota_test.sh must find flash_ota.sh as tankie-flash-ota on PATH when installed"
+ok "installed flash helpers: flash.conf and build.sh lookups, setup.sh installs /etc/tankie/flash.conf"
+
+# Runtime: copies in a temp tree that mimics /usr/local/bin. A clean environment
+# (only PATH, HOME and the test's variables), a shim dir first on PATH with fake
+# arduino-cli and tankie-build, and no network: each run stops at a fake step.
+if [ -e /etc/tankie/flash.env ]; then
+  ok "installed-copy runs skipped: /etc/tankie/flash.env exists here and would override the test's variables"
+else
+  flash_tmp="$(mktemp -d "${TMPDIR:-/tmp}/tankie-flash-install.XXXXXX")"
+  trap 'rm -rf "${flash_tmp}"' EXIT
+  mkdir -p "${flash_tmp}/usr/local/bin" "${flash_tmp}/shim" "${flash_tmp}/home" \
+    "${flash_tmp}/sketch" "${flash_tmp}/out" \
+    "${flash_tmp}/home/.arduino15/packages/esp8266/hardware/esp8266/1.0.0/tools/esptool"
+  # The scripts run `ls` over *.ino, *.h, *.cpp and data/*; every glob needs a match,
+  # or ls fails and set -o pipefail stops the script silently.
+  mkdir -p "${flash_tmp}/sketch/data"
+  : > "${flash_tmp}/sketch/tankie.ino"
+  : > "${flash_tmp}/sketch/tankie.h"
+  : > "${flash_tmp}/sketch/tankie.cpp"
+  : > "${flash_tmp}/sketch/data/index.html"
+  : > "${flash_tmp}/home/.arduino15/packages/esp8266/hardware/esp8266/1.0.0/tools/esptool/esptool.py"
+  cp raspberry_pi/conf/flash.conf "${flash_tmp}/flash.conf"
+  cp raspberry_pi/flash_ota.sh "${flash_tmp}/usr/local/bin/tankie-flash-ota"
+  cp raspberry_pi/flash_serial.sh "${flash_tmp}/usr/local/bin/tankie-flash"
+  cp tests/manual/flash_ota_test.sh "${flash_tmp}/usr/local/bin/tankie-flash-ota-test"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${flash_tmp}/shim/arduino-cli"
+  printf '#!/usr/bin/env bash\necho FAKE-BUILD-RAN\nexit 3\n' > "${flash_tmp}/shim/tankie-build"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${flash_tmp}/shim/tankie-flash-ota"
+  chmod +x "${flash_tmp}"/shim/*
+
+  # run_installed <script> <VAR=value>... : runs in a clean env, sets RUN_OUT and RUN_RC
+  run_installed() {
+    local script="$1"; shift
+    RUN_RC=0
+    RUN_OUT="$(env -i PATH="${flash_tmp}/shim:/usr/bin:/bin" HOME="${flash_tmp}/home" "$@" \
+      bash "${script}" 2>&1)" || RUN_RC=$?
+  }
+  build_env=("TANKIE_SKETCH_DIR=${flash_tmp}/sketch" "TANKIE_FLASH_DIR=${flash_tmp}/out")
+
+  # (a) flash_ota.sh copy: flash.conf comes from TANKIE_FLASH_CONF, and the build
+  # step finds tankie-build on PATH. The fake build stops the run before any network.
+  run_installed "${flash_tmp}/usr/local/bin/tankie-flash-ota" \
+    "TANKIE_FLASH_CONF=${flash_tmp}/flash.conf" "${build_env[@]}"
+  case "${RUN_OUT}" in *"flash.conf not found"*|*"build.sh not found"*)
+    fail "installed flash_ota.sh did not find flash.conf or build.sh: ${RUN_OUT}" ;; esac
+  case "${RUN_OUT}" in *FAKE-BUILD-RAN*) ;; *) fail "installed flash_ota.sh did not reach tankie-build on PATH: ${RUN_OUT}" ;; esac
+  [ "${RUN_RC}" -ne 0 ] || fail "the fake build exits 3; installed flash_ota.sh must stop there"
+  ok "installed flash_ota.sh finds flash.conf (TANKIE_FLASH_CONF) and tankie-build on PATH"
+
+  # (b) flash_serial.sh copy: same lookups (its port and esptool are faked).
+  run_installed "${flash_tmp}/usr/local/bin/tankie-flash" \
+    "TANKIE_FLASH_CONF=${flash_tmp}/flash.conf" "FLASH_SERIAL_PORT=/dev/null" "${build_env[@]}"
+  case "${RUN_OUT}" in *"flash.conf not found"*|*"build.sh not found"*)
+    fail "installed flash_serial.sh did not find flash.conf or build.sh: ${RUN_OUT}" ;; esac
+  case "${RUN_OUT}" in *FAKE-BUILD-RAN*) ;; *) fail "installed flash_serial.sh did not reach tankie-build on PATH: ${RUN_OUT}" ;; esac
+  ok "installed flash_serial.sh finds flash.conf (TANKIE_FLASH_CONF) and tankie-build on PATH"
+
+  # (c) no TANKIE_FLASH_CONF and no conf/ beside the copy: the error lists both places.
+  if [ -e /etc/tankie/flash.conf ]; then
+    ok "flash.conf not-found message check skipped: /etc/tankie/flash.conf exists here"
+  else
+    run_installed "${flash_tmp}/usr/local/bin/tankie-flash-ota" "${build_env[@]}"
+    [ "${RUN_RC}" -ne 0 ] || fail "installed flash_ota.sh must fail without any flash.conf"
+    case "${RUN_OUT}" in
+      *"flash.conf not found (tried"*"/usr/local/bin/conf/flash.conf"*"/etc/tankie/flash.conf"*) ;;
+      *) fail "missing flash.conf must list the paths tried (got: ${RUN_OUT})" ;;
+    esac
+    ok "installed flash_ota.sh reports the flash.conf paths it tried"
+  fi
+
+  # (d) flash_ota_test.sh copy (dry run, no network): flash_ota.sh is found as tankie-flash-ota.
+  dry_rc=0
+  dry_out="$(env -i PATH="${flash_tmp}/shim:/usr/bin:/bin" HOME="${flash_tmp}/home" \
+    "TANKIE_FLASH_CONF=${flash_tmp}/flash.conf" \
+    bash "${flash_tmp}/usr/local/bin/tankie-flash-ota-test" --dry-run 2>&1)" || dry_rc=$?
+  [ "${dry_rc}" -eq 0 ] || fail "installed flash_ota_test.sh --dry-run must pass (rc ${dry_rc}): ${dry_out}"
+  case "${dry_out}" in *"dry-run OK: OTA_URL="*) ;; *) fail "installed flash_ota_test.sh --dry-run printed no OK line: ${dry_out}" ;; esac
+  ok "installed flash_ota_test.sh --dry-run finds flash.conf and tankie-flash-ota"
+
+  trap - EXIT
+  rm -rf "${flash_tmp}"
+fi
+
 echo "[pi_install_check] all checks passed (issues #53, #191, #194, #197, #199, #199 follow-up, #199 part 2)"
 

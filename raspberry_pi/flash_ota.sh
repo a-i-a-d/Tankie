@@ -15,7 +15,9 @@
 # After each successful upload the ESP auto-reboots (~2 s later) into the new
 # image, so this script waits for it to come back online before the next step.
 #
-# Configuration (flash.conf, shared with flash_serial.sh; env overrides win):
+# Configuration (flash.conf, shared with flash_serial.sh; env overrides win).
+# flash.conf is read from $TANKIE_FLASH_CONF if set, else conf/flash.conf next
+# to this script (a checkout), else /etc/tankie/flash.conf (installed by setup.sh).
 #   OTA_URL                ElegantOTA portal URL (default http://192.168.4.1/update)
 #   OTA_UPDATE_FILESYSTEM  also OTA the LittleFS data partition (default true)
 #   OTA_UPLOAD_RATE      rate-limit the data-partition upload (default 40k; issue #133)
@@ -64,8 +66,30 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # Defaults live in flash.conf (issue #44 D, shared with flash_serial.sh). A
 # value already set in the environment wins over the flash.conf default, and
 # the system-wide /etc/tankie/flash.env (written by setup.sh) wins over both.
-FLASH_CONF="${SCRIPT_DIR}/conf/flash.conf"
-[ -f "${FLASH_CONF}" ] || die "flash.conf not found in conf/ next to flash_ota.sh: ${FLASH_CONF}"
+# flash.conf is looked up in this order: $TANKIE_FLASH_CONF, conf/flash.conf next
+# to this script (a checkout), /etc/tankie/flash.conf (installed by setup.sh).
+SYSTEM_FLASH_CONF=/etc/tankie/flash.conf
+if [ -n "${TANKIE_FLASH_CONF:-}" ]; then
+  FLASH_CONF="${TANKIE_FLASH_CONF}"
+elif [ -f "${SCRIPT_DIR}/conf/flash.conf" ]; then
+  FLASH_CONF="${SCRIPT_DIR}/conf/flash.conf"
+else
+  FLASH_CONF="${SYSTEM_FLASH_CONF}"
+fi
+if [ ! -f "${FLASH_CONF}" ]; then
+  FLASH_CONF_TRIED="${SCRIPT_DIR}/conf/flash.conf, ${SYSTEM_FLASH_CONF}"
+  if [ -n "${TANKIE_FLASH_CONF:-}" ]; then
+    FLASH_CONF_TRIED="TANKIE_FLASH_CONF=${TANKIE_FLASH_CONF}, ${FLASH_CONF_TRIED}"
+  fi
+  die "flash.conf not found (tried ${FLASH_CONF_TRIED}); run setup.sh or set TANKIE_FLASH_CONF"
+fi
+if [ "${FLASH_CONF}" = "${SYSTEM_FLASH_CONF}" ]; then
+  # It is sourced as root, so a non-root user must not be able to plant it.
+  if [ -L "${FLASH_CONF}" ] || [ "$(stat -c %u "${FLASH_CONF}")" != 0 ] \
+     || [ $(( 8#$(stat -c %a "${FLASH_CONF}") & 8#022 )) -ne 0 ]; then
+    die "${FLASH_CONF} is sourced as root: it must be a root-owned regular file, not group- or world-writable"
+  fi
+fi
 # shellcheck disable=SC1091
 . "${FLASH_CONF}"
 # flash.env is sourced as shell code, so only root may be able to change it
@@ -126,13 +150,18 @@ SKETCH_DIR="${TANKIE_SKETCH_DIR:-${REPO_ROOT}/tankie}"
 OUT_DIR="${TANKIE_FLASH_DIR:-/tmp/tankie-flash}"   # stable dir -> shared with build.sh
 BIN="${OUT_DIR}/tankie.ino.bin"
 DATA_BIN="${OUT_DIR}/tankie.ino.data.bin"
+# build.sh: next to this script (a checkout), else the installed tankie-build.
 BUILD_SH="${SCRIPT_DIR}/build.sh"
+if [ ! -f "${BUILD_SH}" ]; then
+  BUILD_SH="$(command -v tankie-build 2>/dev/null || true)"
+  [ -n "${BUILD_SH}" ] || BUILD_SH=/usr/local/bin/tankie-build
+fi
 
 # --- preflight ---------------------------------------------------------------
 command -v curl    >/dev/null 2>&1 || die "curl not found in PATH"
 command -v md5sum  >/dev/null 2>&1 || die "md5sum not found in PATH"
 command -v arduino-cli >/dev/null 2>&1 || die "arduino-cli not found in PATH"
-[ -f "${BUILD_SH}" ] || die "build.sh not found next to flash_ota.sh: ${BUILD_SH}"
+[ -f "${BUILD_SH}" ] || die "build.sh not found (tried ${SCRIPT_DIR}/build.sh, tankie-build in PATH, /usr/local/bin/tankie-build)"
 [ -f "${SKETCH_DIR}/tankie.ino" ] || die "sketch not found: ${SKETCH_DIR}/tankie.ino"
 
 # --- 1. build (skip if the binaries are newer than every sketch source) -----

@@ -71,6 +71,8 @@ toolchain first (see the prerequisites in
   ```bash
   grep -n '^OTA_USER\|^OTA_PASS' raspberry_pi/conf/flash.conf
   ```
+  On the tank, the installed helpers read `/etc/tankie/flash.conf` instead (check it with
+  `grep -n '^OTA_USER\|^OTA_PASS' /etc/tankie/flash.conf`).
   Expected: `OTA_USER="${OTA_USER:-Tankie}"` and `OTA_PASS="${OTA_PASS:-Tankie}"`.
   Change both in section 10. Do not put a new password in the repo file.
   If it fails: the file differs from `main`. Check the branch you have checked out.
@@ -469,7 +471,9 @@ Saved **Brain** and **Bridge** values take effect after the service restarts. Th
   If it fails: a field error names the rule (no `:` in the user, printable ASCII only, password 4–64).
   A `[mode]` tag means the bridge refused the request (the UI is not allowed for this source).
 - [ ] **Set the new login for the flash scripts.** `flash_ota.sh` takes the login from one of these:
-  - `OTA_USER` and `OTA_PASS` in `raspberry_pi/conf/flash.conf`, in your checkout. Do not commit this file.
+  - `OTA_USER` and `OTA_PASS` in `raspberry_pi/conf/flash.conf`, in your checkout (do not commit this file),
+    or in `/etc/tankie/flash.conf` for the installed helpers (`0644`: no password there, use `flash.env`).
+    A checkout's `conf/flash.conf` wins over `/etc/tankie/flash.conf`.
   - Or, for one run, in the environment: `OTA_USER=<name> OTA_PASS=<password> bash raspberry_pi/flash_ota.sh`.
     This keeps the password out of any file.
 

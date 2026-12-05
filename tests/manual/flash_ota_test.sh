@@ -37,7 +37,9 @@
 # anywhere, e.g. on a build box).
 #
 # Config (flash.conf): OTA_AP_SSID, OTA_AP_PASSWORD, OTA_URL, OTA_USER, OTA_PASS,
-#   FLASH_SERIAL_PORT (console capture port).
+#   FLASH_SERIAL_PORT (console capture port). flash.conf is read from
+#   $TANKIE_FLASH_CONF if set, else raspberry_pi/conf/flash.conf in the checkout,
+#   else /etc/tankie/flash.conf (installed by setup.sh).
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -53,9 +55,34 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
+# flash.conf: $TANKIE_FLASH_CONF (or the older FLASH_CONF) if set, else the
+# checkout's raspberry_pi/conf/flash.conf, else /etc/tankie/flash.conf (installed
+# by setup.sh). When installed as /usr/local/bin/tankie-flash-ota-test, REPO_ROOT
+# is /usr, so the checkout paths below do not exist and are skipped.
 FLASH_DIR="${REPO_ROOT}/raspberry_pi"
-FLASH_CONF="${FLASH_CONF:-${FLASH_DIR}/conf/flash.conf}"
-[ -f "${FLASH_CONF}" ] || die "flash.conf not found (looked in ${FLASH_CONF} and ${FLASH_DIR}): ${FLASH_CONF}"
+SYSTEM_FLASH_CONF=/etc/tankie/flash.conf
+TANKIE_FLASH_CONF="${TANKIE_FLASH_CONF:-${FLASH_CONF:-}}"
+if [ -n "${TANKIE_FLASH_CONF}" ]; then
+  FLASH_CONF="${TANKIE_FLASH_CONF}"
+elif [ -f "${FLASH_DIR}/conf/flash.conf" ]; then
+  FLASH_CONF="${FLASH_DIR}/conf/flash.conf"
+else
+  FLASH_CONF="${SYSTEM_FLASH_CONF}"
+fi
+if [ ! -f "${FLASH_CONF}" ]; then
+  FLASH_CONF_TRIED="${FLASH_DIR}/conf/flash.conf, ${SYSTEM_FLASH_CONF}"
+  if [ -n "${TANKIE_FLASH_CONF}" ]; then
+    FLASH_CONF_TRIED="TANKIE_FLASH_CONF=${TANKIE_FLASH_CONF}, ${FLASH_CONF_TRIED}"
+  fi
+  die "flash.conf not found (tried ${FLASH_CONF_TRIED}); run setup.sh or set TANKIE_FLASH_CONF"
+fi
+if [ "${FLASH_CONF}" = "${SYSTEM_FLASH_CONF}" ]; then
+  # It is sourced as root, so a non-root user must not be able to plant it.
+  if [ -L "${FLASH_CONF}" ] || [ "$(stat -c %u "${FLASH_CONF}")" != 0 ] \
+     || [ $(( 8#$(stat -c %a "${FLASH_CONF}") & 8#022 )) -ne 0 ]; then
+    die "${FLASH_CONF} is sourced as root: it must be a root-owned regular file, not group- or world-writable"
+  fi
+fi
 # shellcheck disable=SC1091
 . "${FLASH_CONF}"
 # flash.env is sourced as shell code, so only root may be able to change it
@@ -93,10 +120,13 @@ load_system_flash_env() {   # [path]
 load_system_flash_env
 
 # The OTA flasher: prefer the canonical copy in raspberry_pi/, fall back to the
-# copy setup.sh installs at /usr/local/bin/tankie-flash-ota.
+# copy setup.sh installs as tankie-flash-ota (on PATH, else /usr/local/bin).
 FLASH_OTA="${FLASH_OTA:-${FLASH_DIR}/flash_ota.sh}"
-[ -f "${FLASH_OTA}" ] || FLASH_OTA="/usr/local/bin/tankie-flash-ota"
-[ -f "${FLASH_OTA}" ] || die "flash_ota.sh not found (looked in ${FLASH_DIR} and /usr/local/bin)"
+if [ ! -f "${FLASH_OTA}" ]; then
+  FLASH_OTA="$(command -v tankie-flash-ota 2>/dev/null || true)"
+  [ -n "${FLASH_OTA}" ] || FLASH_OTA=/usr/local/bin/tankie-flash-ota
+fi
+[ -f "${FLASH_OTA}" ] || die "flash_ota.sh not found (tried ${FLASH_DIR}/flash_ota.sh, tankie-flash-ota in PATH, /usr/local/bin/tankie-flash-ota)"
 
 # Derive the OTA API base (scheme://host[:port]) from the portal URL, the same
 # way flash_ota.sh does, so the endpoint checks hit the right host.

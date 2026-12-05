@@ -20,7 +20,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `flash_ota.sh` | Flash the ESP8266 **over the air** (ElegantOTA over WiFi) — firmware + (by default) the LittleFS data partition. Run with `bash flash_ota.sh`. |
 | `tests/manual/flash_ota_test.sh` | **Manual, hardware-only** OTA acceptance test from the tank Pi: joins the `tankie-esp` AP, runs `flash_ota.sh`, then restores the infrastructure WiFi. Lives in `tests/manual/` (the home for manual/hardware-only tests). Run with `bash tests/manual/flash_ota_test.sh`. |
 | `conf/` | All Pi config files in one place (issue #48). |
-| `conf/flash.conf` | Shared flash configuration (serial port/baud, OTA URL, AP name/password, OTA login `OTA_USER`/`OTA_PASS`, filesystem toggle). Sourced by both flash scripts; env overrides win. |
+| `conf/flash.conf` | Shared flash configuration (serial port/baud, OTA URL, AP name/password, OTA login `OTA_USER`/`OTA_PASS`, filesystem toggle). Sourced by both flash scripts; env overrides win. `setup.sh` installs it to `/etc/tankie/flash.conf` (kept if present; `--reset-config` backs it up and replaces it), which the installed helpers read. |
 | `conf/mediamtx.yml` | The mediamtx configuration: two on-demand streams from the one camera (`cam` 1080p30 for humans, `cam_low` 480p15 for the AI). |
 | `conf/serial_bridge.yaml` | Serial-bridge configuration (serial_port, baud, keepalive_ms, ack_timeout_ms, command_timeout_ms, command_timeout_ms_human (500 ms, human drives), control_start (drive/camera `ai`|`human`, default human), maintenance_start (default false; the CLI needs it on), state_file, socket_path). See `docs/serial-protocol.md`, "Bridge socket: control modes". Auto-discovered by `bridge.py` / `tankie-serial` as: `--config` wins, then the installed `/etc/tankie/serial_bridge.yaml`, then the checkout-relative `conf/` (dev execution). |
 | `brain/` | The AI brain package (issue #72, Phase 1 T1): the Pydantic contract every later task speaks in (`schemas.py`), the single-config-source loader (`config.py`), and `requirements.txt`. Phase 1 is scaffolding only — the reflex/deliberation loops land in Phase 2 (issue #69). |
@@ -306,8 +306,8 @@ The Pi UI's **Config** tab edits the settings that are not live on the Control t
   the config. If the ESP cannot join the network, it starts its setup AP `tankie-esp`, and you can
   set Wi-Fi again from this card over the serial link.
 - **OTA password.** The form sends `set_ota_auth` with the user (1–32 printable ASCII, no `:`) and the
-  password (4–64 printable ASCII). Afterwards, set `OTA_USER` / `OTA_PASS` in `conf/flash.conf` or
-  `/etc/tankie/flash.env` to the same values, or `flash_ota.sh` cannot log in.
+  password (4–64 printable ASCII). Afterwards, set `OTA_USER` / `OTA_PASS` in `/etc/tankie/flash.conf`
+  (or in `/etc/tankie/flash.env`, which wins; use it if the password must stay private) to the same values, or `flash_ota.sh` cannot log in.
 
 The UI checks the firmware's limits (`ui/esp.py`); the SSID is held to the 802.11 limit of 32 bytes. The bridge sends these commands as `src=ui`, which is
 allowed in any control mode. The passwords are never returned by any API and never logged.
@@ -315,7 +315,7 @@ HTTP results: 200 ok; 422 a refused value (`errors` names the field); 403 the br
 504 the ESP did not answer in time; 503 the serial link is down; 502 another ESP error.
 - Validation: `raspberry_pi/ui/settings.py` holds the schema (stdlib and PyYAML only, so the UI venv does not need the brain's dependencies). `tests/brain/test_ui_config_drift.py` runs in the brain venv and fails if a default, a choice, or a shipped template drifts from `brain/config.py`, `serial_bridge/bridge.py` `DEFAULTS` or `CONTROL_MODES`.
 
-**File permissions.** The installers hand the three editable files to the UI user, `pi` (owner `pi:pi`): `brain.yaml` and `serial_bridge.yaml` are `0644`, and `ui.yaml` is `0600` because it holds the password hash. `/etc/tankie` is `root:pi 1775` (sticky). Because it is sticky, `pi` can replace only the files it owns there. `mediamtx.yml`, `flash.env` and the `--reset-config` backups stay root-owned and are not writable by `pi`. `flash.env` is `root:root 0600` because it can hold `OTA_PASS`. The sticky bit matters: `mediamtx` runs as root and reads `mediamtx.yml`, and `flash.env` is sourced by root scripts. Re-running the installers fixes the owners and modes of existing files. `setup.sh --reset-config` gives the serial config to `pi` too. **Known trade-off:** a compromised UI process (user `pi`) can change these three files, but not the root files. Removing that write access needs a root helper; it is planned in #219. **Root-run writes in `/etc/tankie`.** `pi` can still create new names in that directory, so root never writes to a predictable name there. A `--reset-config` backup is made with `mktemp` (a unique name, created by root) and copied with `cp -P`, so a planted symlink is copied as a link and never followed. `flash.env` is written through a root temp file and renamed into place, and a symlink at that path is removed first. The flash scripts (`build.sh`, `flash_serial.sh`, `flash_ota.sh`) source `flash.env` only if it is a regular file owned by root and not group- or world-writable; otherwise they warn and ignore it. A run as a user who cannot read the 0600 file (any run that is not root) warns and skips it, so the OTA login then comes from `conf/flash.conf` or the environment.
+**File permissions.** The installers hand the three editable files to the UI user, `pi` (owner `pi:pi`): `brain.yaml` and `serial_bridge.yaml` are `0644`, and `ui.yaml` is `0600` because it holds the password hash. `/etc/tankie` is `root:pi 1775` (sticky). Because it is sticky, `pi` can replace only the files it owns there. `mediamtx.yml`, `flash.conf`, `flash.env` and the `--reset-config` backups stay root-owned and are not writable by `pi`. `flash.env` is `root:root 0600` because it can hold `OTA_PASS`. The sticky bit matters: `mediamtx` runs as root and reads `mediamtx.yml`, and `flash.env` is sourced by root scripts. Re-running the installers fixes the owners and modes of existing files. `setup.sh --reset-config` gives the serial config to `pi` too. **Known trade-off:** a compromised UI process (user `pi`) can change these three files, but not the root files. Removing that write access needs a root helper; it is planned in #219. **Root-run writes in `/etc/tankie`.** `pi` can still create new names in that directory, so root never writes to a predictable name there. A `--reset-config` backup is made with `mktemp` (a unique name, created by root) and copied with `cp -P`, so a planted symlink is copied as a link and never followed. `flash.env` is written through a root temp file and renamed into place, and a symlink at that path is removed first. The flash scripts (`build.sh`, `flash_serial.sh`, `flash_ota.sh`) source `flash.env` only if it is a regular file owned by root and not group- or world-writable; otherwise they warn and ignore it. A run as a user who cannot read the 0600 file (any run that is not root) warns and skips it, so the OTA login then comes from `conf/flash.conf` or the environment.
 
 ## Serial bridge service (issue #194)
 
@@ -425,9 +425,11 @@ OTA needs a login (issue #201). The default is `Tankie` / `Tankie` on the ESP
 and in `conf/flash.conf`. **Change the defaults.** Set the ESP login with
 `tankie-serial ota-auth --user <name>` (maintenance mode on; a Wi-Fi reset does not
 change the login, see [docs/ota.md](../docs/ota.md#forgotten-ota-password) for recovery), then set
-`OTA_USER` / `OTA_PASS` in `conf/flash.conf`, in the environment, or in `/etc/tankie/flash.env`
+`OTA_USER` / `OTA_PASS` in `conf/flash.conf` (checkout), in `/etc/tankie/flash.conf`
+(installed by `setup.sh`, `0644`, so keep the password out of it), in the environment, or in `/etc/tankie/flash.env`
 (root-only, `0600`: the flash scripts read it when run as root; any other user gets a warning and
-the login comes from `flash.conf` or the environment).
+the login comes from `flash.conf` or the environment). `flash.conf` is looked up as
+`$TANKIE_FLASH_CONF`, then `conf/flash.conf` next to the script, then `/etc/tankie/flash.conf`.
 `flash_ota.sh` sends the login as an `Authorization` header from a 0600 temp
 file, so it never shows in `ps`, and it does not print it. See
 [docs/ota.md](../docs/ota.md).
@@ -466,7 +468,8 @@ is missing) and the helpers on a fresh
 system as **`tankie-build`**, **`tankie-flash`**, **`tankie-flash-ota`** and
 **`tankie-flash-ota-test`** in `/usr/local/bin`, so the ESP can be built
 (firmware + LittleFS data partition) and flashed — over USB or over the air —
-from the Pi without the repo checkout in the way.
+from the Pi without the repo checkout in the way. The installed copies read
+`/etc/tankie/flash.conf` (and `/etc/tankie/flash.env`), not `conf/` next to them.
 
 Notes:
 
