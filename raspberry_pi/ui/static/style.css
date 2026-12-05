@@ -47,7 +47,9 @@ body {
   border-color: var(--accent);
   color: #fff;
 }
-main { padding: 16px; max-width: 720px; margin: 0 auto; }
+/* The Control tab needs room for two sticks beside the video; the config tab stays 720px. */
+main { padding: 16px; max-width: 1100px; margin: 0 auto; }
+#panel-config { max-width: 720px; margin: 0 auto; }
 .panel[hidden] { display: none; }
 .placeholder { color: var(--muted); }
 .status {
@@ -85,25 +87,35 @@ main { padding-bottom: 112px; }          /* room for the fixed STOP bar */
 .banner { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-weight: 600; }
 .takeover { margin-top: 8px; min-height: 48px; width: 100%; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; font-size: 1.05rem; cursor: pointer; }
 .takeover[hidden] { display: none; }
+.stage { display: grid; gap: 12px; margin-top: 12px; align-items: start; grid-template-columns: 1fr 1fr; grid-template-areas: "main main" "drive camera"; }
+.stage-main { grid-area: main; }
+.drive-card { grid-area: drive; }
+.camera-card { grid-area: camera; }
+/* Phones: video on top, the two sticks side by side below it. Wider: drive | video | camera. */
+@media (min-width: 720px) {
+  .stage { grid-template-columns: minmax(200px, 260px) minmax(0, 1fr) minmax(200px, 260px); grid-template-areas: "drive main camera"; }
+}
+.stick-card { min-width: 0; text-align: center; }
+.stick-card .readout { margin-top: 8px; }
+.stick-card button { display: block; margin: 8px auto 0; }
 .grid { display: grid; gap: 12px; margin-top: 12px; grid-template-columns: 1fr; }
 @media (min-width: 720px) { .grid { grid-template-columns: 1fr 1fr; } .card.wide { grid-column: 1 / -1; } }
 .card { padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .card h2 { margin: 0 0 8px; font-size: 1rem; }
 .label { margin: 8px 0 4px; color: var(--muted); font-size: 0.85rem; }
 .joystick {
-  position: relative; width: min(260px, 80vw); aspect-ratio: 1; margin: 0 auto;
+  position: relative; width: 100%; max-width: 260px; aspect-ratio: 1; margin: 0 auto;
   border: 2px solid var(--border); border-radius: 50%; background: var(--bg);
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
 .joystick.disabled { opacity: 0.4; pointer-events: none; }
+.joystick:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
 .joystick .knob {
   position: absolute; left: 50%; top: 50%; width: 30%; aspect-ratio: 1; margin: -15% 0 0 -15%;
   border-radius: 50%; background: radial-gradient(circle at 35% 35%, #4caf3a, #1f5a14);
   border: 2px solid #163d0e; pointer-events: none;
 }
 .readout { margin: 8px 0 0; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
-.slider { display: block; margin: 8px 0; }
-.slider input { display: block; width: 100%; min-height: 44px; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .seg button { min-height: 44px; min-width: 88px; border: 0; background: transparent; color: var(--fg); font: inherit; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }

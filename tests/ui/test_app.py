@@ -6,6 +6,7 @@ The bridge is a fake Unix-socket server in a thread (no hardware, no Pi).
 import base64
 import json
 import os
+import re
 import shutil
 import socketserver
 import tempfile
@@ -146,6 +147,22 @@ def test_page_has_viewport_and_two_tabs():
     assert "Control" in html and "Config" in html
     assert 'id="panel-control"' in html and 'id="panel-config"' in html
     assert "/static/app.js" in html and "/static/style.css" in html
+
+
+def test_control_tab_has_camera_joystick_not_sliders():
+    # Issue #228: pan/tilt are a joystick beside the video, not range sliders.
+    with _client() as c:
+        html = c.get("/", headers=DEFAULT_AUTH).text
+        js = c.get("/static/app.js", headers=DEFAULT_AUTH).text
+    assert 'type="range"' not in html
+    assert 'id="camera-stick"' in html and 'id="camera-knob"' in html
+    assert 'id="drive-stick"' in html and 'id="drive-knob"' in html
+    assert 'id="center"' in html
+    # Every element app.js looks up by id must exist in the page.
+    looked_up = set(re.findall(r'\$\("([^"]+)"\)', js)) | set(re.findall(r'getElementById\("([^"]+)"\)', js))
+    assert looked_up
+    for element_id in sorted(looked_up):
+        assert 'id="%s"' % element_id in html, element_id
 
 
 # --- WebSocket -------------------------------------------------------------

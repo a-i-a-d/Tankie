@@ -11,7 +11,7 @@
   var HEARTBEAT_MS = 250;   // server drops the driver after 1 s of silence
   var DRIVE_TICK_MS = 50;   // how often the joystick state is checked
   var DRIVE_RESEND_MS = 100; // re-send a held stick (server freshness window: 300 ms)
-  var PAN_TILT_MS = 50;     // slider throttle (the old UI used 50 ms)
+  var PAN_TILT_MS = 50;     // camera stick send throttle (the old UI used 50 ms)
   var MESSAGE_MS = 4000;
 
   function $(id) { return document.getElementById(id); }
@@ -77,7 +77,7 @@
     ws.onclose = function () {
       connected = false;
       last = null;
-      releaseStick();
+      releaseSticks();
       render();
       setTimeout(connect, reconnectMs);
       reconnectMs = Math.min(reconnectMs * 2, 5000);
@@ -103,69 +103,130 @@
   function isCamOp() { return !!last && last.camera_role === "operator"; }
   function cameraEnabled() { return bridgeUp() && isCamOp() && control().camera === "human"; }
 
-  // ---- drive joystick (port of joy.js; see git history of tankie/data/joy.js) ---
+  // ---- joysticks (port of joy.js; see git history of tankie/data/joy.js) ----
+  // A Stick is one pad with a knob. x and y run from -1 to 1, and y is up-positive
+  // (joy.js's GetY). Pointer, keyboard and blur handling is shared by both sticks.
+  //   drive:  springBack. Releasing the stick returns it to neutral (the old UI's
+  //           drive joystick). Keys: held while an arrow key is down.
+  //   camera: holds its position on release. The old joy2 used
+  //           autoReturnToCenter: false, and pan/tilt are absolute angles, so a
+  //           spring would move the camera back to 90 on every release. Keys: each
+  //           press nudges the stick by CAM_KEY_STEP.
+  var CAM_KEY_STEP = 0.05;
+  var KEY_DIR = {
+    ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
+    ArrowUp: { x: 0, y: 1 }, ArrowDown: { x: 0, y: -1 }
+  };
+  var sticks = [];
 
-  var pad = $("drive-stick");
-  var knob = $("drive-knob");
-  var held = false;
-  var pointerId = null;
-  var cur = { speed: 0, steer: 0 };
+  function clamp1(v) { return Math.max(-1, Math.min(1, v)); }
+
+  function Stick(pad, knob, opts) {
+    var stick = { x: 0, y: 0, held: false, pointerId: null, pad: pad };
+    var keysDown = {};
+
+    function radius() { return pad.clientWidth / 2 - knob.offsetWidth / 2; }
+
+    function paint() {
+      var r = radius();
+      knob.style.transform = "translate(" + (stick.x * r) + "px," + (-stick.y * r) + "px)";
+    }
+
+    function setPos(x, y) {
+      stick.x = clamp1(x);
+      stick.y = clamp1(y);
+      paint();
+    }
+
+    function fromEvent(event) {
+      var rect = pad.getBoundingClientRect();
+      var r = radius() || 1;
+      setPos((event.clientX - (rect.left + rect.width / 2)) / r,
+        -(event.clientY - (rect.top + rect.height / 2)) / r);
+    }
+
+    function release() {
+      stick.held = false;
+      stick.pointerId = null;
+      keysDown = {};
+      if (opts.springBack) setPos(0, 0);
+    }
+    stick.setPos = setPos;
+    stick.release = release;
+
+    pad.addEventListener("pointerdown", function (event) {
+      if (!opts.enabled()) return;
+      stick.held = true;
+      stick.pointerId = event.pointerId;
+      pad.setPointerCapture(event.pointerId);
+      fromEvent(event);
+      event.preventDefault();
+    });
+    pad.addEventListener("pointermove", function (event) {
+      if (!stick.held || event.pointerId !== stick.pointerId) return;
+      fromEvent(event);
+      event.preventDefault();
+    });
+    function onPointerEnd(event) {
+      if (!stick.held || event.pointerId !== stick.pointerId) return;
+      release();
+    }
+    pad.addEventListener("pointerup", onPointerEnd);
+    pad.addEventListener("pointercancel", onPointerEnd);
+    // Focus leaving the pad ends a key hold (keyup never arrives). A pointer
+    // drag is not affected (the other thumb may tap another control).
+    pad.addEventListener("blur", function () {
+      keysDown = {};
+      if (stick.held && stick.pointerId === null) release();
+    });
+
+    pad.addEventListener("keydown", function (event) {
+      var dir = KEY_DIR[event.key];
+      if (!dir || !opts.enabled()) return;
+      event.preventDefault();
+      if (opts.springBack) {
+        keysDown[event.key] = true;
+        var x = 0, y = 0;
+        Object.keys(keysDown).forEach(function (k) { x += KEY_DIR[k].x; y += KEY_DIR[k].y; });
+        stick.held = true;
+        stick.pointerId = null;
+        setPos(x, y);
+      } else {
+        setPos(stick.x + dir.x * CAM_KEY_STEP, stick.y + dir.y * CAM_KEY_STEP);
+      }
+    });
+    pad.addEventListener("keyup", function (event) {
+      if (!opts.springBack || !keysDown[event.key]) return;
+      delete keysDown[event.key];
+      if (Object.keys(keysDown).length === 0) release();
+    });
+
+    sticks.push(stick);
+    return stick;
+  }
+
+  // A lost pointerup (alt-tab, focus change) must not keep the tank moving.
+  function releaseSticks() { sticks.forEach(function (s) { s.release(); }); }
+  window.addEventListener("blur", releaseSticks);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) releaseSticks();
+  });
+
+  // ---- drive ---------------------------------------------------------------
+
+  var driveStick = Stick($("drive-stick"), $("drive-knob"), { springBack: true, enabled: driveEnabled });
+  var ZERO = { speed: 0, steer: 0 };
   var sent = { speed: 0, steer: 0 };
   var sentAt = 0;
-  var offset = { x: 0, y: 0 };
-
-  function maxMove() { return pad.clientWidth / 2 - knob.offsetWidth / 2; }
-
-  function setKnob(dx, dy) {
-    offset = { x: dx, y: dy };
-    knob.style.transform = "translate(" + dx + "px," + dy + "px)";
-  }
 
   // Stick position -> drive values: the old UI's mapping, percent * 254 / 100.
-  function stickFromEvent(event) {
-    var rect = pad.getBoundingClientRect();
-    var radius = maxMove() || 1;
-    var dx = (event.clientX - (rect.left + rect.width / 2)) / radius;
-    var dy = (event.clientY - (rect.top + rect.height / 2)) / radius;
-    dx = Math.max(-1, Math.min(1, dx));
-    dy = Math.max(-1, Math.min(1, dy));
-    setKnob(dx * radius, dy * radius);
-    var x = dx * 100;
-    var y = -dy * 100; // up is forward
-    return { speed: Math.trunc(y * 254 / 100), steer: Math.trunc(x * 254 / 100) };
-  }
-
-  pad.addEventListener("pointerdown", function (event) {
-    if (!driveEnabled()) return;
-    held = true;
-    pointerId = event.pointerId;
-    pad.setPointerCapture(event.pointerId);
-    cur = stickFromEvent(event);
-    event.preventDefault();
-  });
-  pad.addEventListener("pointermove", function (event) {
-    if (!held || event.pointerId !== pointerId) return;
-    cur = stickFromEvent(event);
-    event.preventDefault();
-  });
-  function onRelease(event) {
-    if (!held || (event && event.pointerId !== pointerId)) return;
-    releaseStick();
-  }
-  pad.addEventListener("pointerup", onRelease);
-  pad.addEventListener("pointercancel", onRelease);
-  // A lost pointerup (alt-tab, focus change) must not keep the tank moving.
-  window.addEventListener("blur", releaseStick);
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) releaseStick();
-  });
-
-  // Springs back to neutral. The zero drive goes out on the next tick.
-  function releaseStick() {
-    held = false;
-    pointerId = null;
-    cur = { speed: 0, steer: 0 };
-    setKnob(0, 0);
+  // Up is forward. The zero is returned while the controls are disabled.
+  function driveWant() {
+    if (!driveEnabled()) return ZERO;
+    return {
+      speed: Math.trunc(driveStick.y * 100 * 254 / 100),
+      steer: Math.trunc(driveStick.x * 100 * 254 / 100)
+    };
   }
 
   function sameDrive(a, b) { return a.speed === b.speed && a.steer === b.steer; }
@@ -179,56 +240,61 @@
   // that zero always gets through.
   function driveTick() {
     if (!connected) {
-      cur = { speed: 0, steer: 0 };
       sent = { speed: 0, steer: 0 };
       return;
     }
     var now = Date.now();
+    var want = driveWant();
     if (!driveEnabled()) {
-      cur = { speed: 0, steer: 0 };
-      if (!sameDrive(sent, { speed: 0, steer: 0 })) {
+      if (!sameDrive(sent, ZERO)) {
         send({ type: "drive", speed: 0, steer: 0 });
         sent = { speed: 0, steer: 0 };
         sentAt = now;
       }
       return;
     }
-    var changed = !sameDrive(cur, sent);
-    var refresh = !changed && (cur.speed || cur.steer) && now - sentAt >= DRIVE_RESEND_MS;
+    var changed = !sameDrive(want, sent);
+    var refresh = !changed && (want.speed || want.steer) && now - sentAt >= DRIVE_RESEND_MS;
     if (changed || refresh) {
-      send({ type: "drive", speed: cur.speed, steer: cur.steer });
-      sent = { speed: cur.speed, steer: cur.steer };
+      send({ type: "drive", speed: want.speed, steer: want.steer });
+      sent = { speed: want.speed, steer: want.steer };
       sentAt = now;
     }
   }
   setInterval(driveTick, DRIVE_TICK_MS);
 
   // ---- camera ----------------------------------------------------------------
+  // The stick maps to absolute angles, as the old joy2 did: pan = 90 + 90 * x,
+  // tilt = 90 - 90 * y (stick up gives a lower tilt, as in the old UI).
+  // camSent is the last angle pair sent, or the pair the bridge reported.
+  // Changed axes are sent every PAN_TILT_MS, and the tick keeps running after
+  // release, so the final position is always sent.
 
-  var panSlider = $("pan");
-  var tiltSlider = $("tilt");
-  var dragging = { pan: false, tilt: false };
+  var cameraStick = Stick($("camera-stick"), $("camera-knob"), { springBack: false, enabled: cameraEnabled });
+  var camSent = { pan: 90, tilt: 90 };
 
-  function bindSlider(slider, name, timerRef) {
-    slider.addEventListener("pointerdown", function () { dragging[name] = true; });
-    slider.addEventListener("pointerup", function () { dragging[name] = false; });
-    slider.addEventListener("change", function () { dragging[name] = false; });
-    slider.addEventListener("input", function () {
-      $(name + "-value").textContent = slider.value;
-      if (timerRef.t) return;
-      timerRef.t = setTimeout(function () {
-        timerRef.t = null;
-        if (cameraEnabled()) send({ type: name, angle: parseInt(slider.value, 10) });
-      }, PAN_TILT_MS);
-    });
+  function angleOf(v) { return Math.round(90 + v * 90); }
+  function axisOf(angle) { return (angle - 90) / 90; }
+  function camWant() { return { pan: angleOf(cameraStick.x), tilt: angleOf(-cameraStick.y) }; }
+
+  function cameraTick() {
+    if (!cameraEnabled()) return;
+    var want = camWant();
+    if (want.pan !== camSent.pan && send({ type: "pan", angle: want.pan })) {
+      camSent.pan = want.pan;
+    }
+    if (want.tilt !== camSent.tilt && send({ type: "tilt", angle: want.tilt })) {
+      camSent.tilt = want.tilt;
+    }
   }
-  var panTimerRef = { t: null };
-  var tiltTimerRef = { t: null };
-  bindSlider(panSlider, "pan", panTimerRef);
-  bindSlider(tiltSlider, "tilt", tiltTimerRef);
+  setInterval(cameraTick, PAN_TILT_MS);
 
   $("center").addEventListener("click", function () {
-    if (cameraEnabled()) send({ type: "center" });
+    if (!cameraEnabled()) return;
+    if (send({ type: "center" })) {
+      cameraStick.setPos(0, 0);
+      camSent = { pan: 90, tilt: 90 };
+    }
   });
 
   // ---- modes, maintenance, takeover, stop ----------------------------------------
@@ -255,8 +321,8 @@
   });
 
   $("stop").addEventListener("click", function () {
-    var wasHeld = held;
-    releaseStick();
+    var wasHeld = driveStick.held;
+    driveStick.release();
     send({ type: "stop" });
     // The server latches STOP until a neutral drive arrives. A stick that was not
     // held sends that neutral now. A held stick sends it on release (driveTick),
@@ -422,23 +488,32 @@
     $("takeover-camera").hidden = !canTakeCamera;
     $("takeover-camera").disabled = !canTakeCamera;
 
-    pad.classList.toggle("disabled", !driveEnabled());
-    pad.setAttribute("aria-disabled", driveEnabled() ? "false" : "true");
+    var driveOn = driveEnabled();
+    driveStick.pad.classList.toggle("disabled", !driveOn);
+    driveStick.pad.setAttribute("aria-disabled", driveOn ? "false" : "true");
 
     var camOn = cameraEnabled();
-    [panSlider, tiltSlider].forEach(function (slider) {
-      slider.disabled = !camOn;
-    });
+    cameraStick.pad.classList.toggle("disabled", !camOn);
+    cameraStick.pad.setAttribute("aria-disabled", camOn ? "false" : "true");
     $("center").disabled = !camOn;
 
-    if (!dragging.pan && b && b.last_state && typeof b.last_state.pan === "number") {
-      panSlider.value = b.last_state.pan;
+    // The camera stick follows the bridge's pan/tilt when the user is not moving
+    // it. It follows the bridge only while this browser cannot control the
+    // camera: the bridge's state broadcast is up to ~1.5 s old and would
+    // otherwise yank the stick back after a send. While we control the camera,
+    // the stick is the source of truth (Center resets it locally).
+    var bs = (b && b.last_state) || {};
+    var bPan = typeof bs.pan === "number" ? bs.pan : null;
+    var bTilt = typeof bs.tilt === "number" ? bs.tilt : null;
+    var want = camWant();
+    if (!cameraStick.held && bPan !== null && bTilt !== null && !camOn) {
+      cameraStick.setPos(axisOf(bPan), -axisOf(bTilt));
+      camSent = { pan: bPan, tilt: bTilt };
+      want = camWant();
     }
-    if (!dragging.tilt && b && b.last_state && typeof b.last_state.tilt === "number") {
-      tiltSlider.value = b.last_state.tilt;
-    }
-    text("pan-value", panSlider.value);
-    text("tilt-value", tiltSlider.value);
+    text("cam-readout", "pan " + want.pan + " · tilt " + want.tilt);
+    cameraStick.pad.setAttribute("aria-valuenow", String(want.pan));
+    cameraStick.pad.setAttribute("aria-valuetext", "pan " + want.pan + ", tilt " + want.tilt);
 
     setModeButtons("mode-drive", ctl.drive, up);
     setModeButtons("mode-camera", ctl.camera, up);
@@ -459,8 +534,10 @@
     text("st-cam-role", !last ? "–" : isCamOp() ? "operator (this browser)" : last.camera_operator === "other" ? "watching" : "nobody is aiming");
     text("st-task", last && last.brain && last.brain.task ? last.brain.task : "none");
     renderBrain();
-    text("drive-readout", "speed " + cur.speed + " · steer " + cur.steer);
-    if (!held && !driveEnabled()) setKnob(0, 0);
+    var driveNow = driveWant();
+    text("drive-readout", "speed " + driveNow.speed + " · steer " + driveNow.steer);
+    driveStick.pad.setAttribute("aria-valuetext", "speed " + driveNow.speed + ", steer " + driveNow.steer);
+    if (!driveStick.held && !driveOn) driveStick.setPos(0, 0);
   }
 
 

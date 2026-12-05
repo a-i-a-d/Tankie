@@ -204,8 +204,12 @@ journalctl -u tankie-ui -f
 ### Control tab (issue #198)
 
 The Control tab shows the camera (the mediamtx WebRTC page at
-`http://<the host you opened>:8889/cam/`), a drive joystick (touch or mouse),
-pan/tilt sliders with Center, the drive and camera mode switches (AI / Human),
+`http://<the host you opened>:8889/cam/`) in the middle, with the drive joystick
+on its left and the camera joystick on its right (on a phone, the video is on top
+and the two joysticks sit side by side below it). Both joysticks take touch or
+mouse, and the arrow keys when focused. The drive stick springs back to neutral
+on release. The camera stick holds its position, and Center returns it to 90/90.
+The drive and camera mode switches (AI / Human),
 the maintenance toggle, a status panel, task entry, and a big **STOP** bar
 that is always visible. The page talks to the bridge only through the UI
 backend (`/ws/control`, one JSON message per frame). The backend sends every
