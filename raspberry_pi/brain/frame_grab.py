@@ -44,10 +44,13 @@ No LocalAI calls, no bridge traffic (out of scope for T3).
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
 from typing import Any, Optional, Protocol, runtime_checkable
+
+log = logging.getLogger("tankie-brain.frame_grab")
 
 # ---------------------------------------------------------------------------
 # FrameSource protocol
@@ -72,7 +75,14 @@ class LLHLSSource:
 
     ``cv2`` is imported lazily inside the decode thread; if it is missing the
     thread exits immediately and ``read()`` keeps returning ``None``.
+
+    Issue #161: if ``cap.read()`` fails ``MAX_REOPEN_FAILS`` times in a row
+    (a dead stream, not a momentary blip) the capture is released and
+    re-opened, so a mediamtx restart or network blip recovers on its own.
     """
+
+    MAX_REOPEN_FAILS = 20
+    REOPEN_BACKOFF_S = 0.5
 
     def __init__(self, url: str, timeout_s: float = 2.0) -> None:
         self._url = url
@@ -129,17 +139,40 @@ class LLHLSSource:
         except Exception:
             return  # cv2 unavailable -> read() keeps returning None
         cap = None
+        fail_count = 0
         try:
             cap = cv2.VideoCapture(self._url)
             while not self._stop.is_set():
+                if cap is None:
+                    # (re)open after repeated failures; brief backoff first
+                    if self._stop.wait(self.REOPEN_BACKOFF_S):
+                        break
+                    cap = cv2.VideoCapture(self._url)
+                    fail_count = 0
+                    continue
                 ok, frame = cap.read()
                 if ok and frame is not None:
+                    fail_count = 0
                     with self._lock:
                         self._frame = frame
                         self._ts = time.monotonic()
                 else:
-                    # momentary failure: keep last good frame; small backoff
-                    self._stop.wait(0.05)
+                    fail_count += 1
+                    if fail_count >= self.MAX_REOPEN_FAILS:
+                        # the capture is dead (mediamtx restart, network blip):
+                        # release it and re-open on the next iteration (#161)
+                        log.warning(
+                            "LL-HLS decode failed %d times; reopening capture %s",
+                            self.MAX_REOPEN_FAILS, self._url)
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+                        cap = None
+                        fail_count = 0
+                    else:
+                        # momentary failure: keep last good frame; small backoff
+                        self._stop.wait(0.05)
         except Exception:
             pass
         finally:

@@ -45,12 +45,14 @@
 # Usage: python3 tests/bridge_proto_harness.py
 import atexit
 import importlib.util
+import json
 import logging
 import os
 import shutil
 import sys
 import tempfile
 import threading
+import time
 import types
 
 failures = []
@@ -557,9 +559,166 @@ check([wire(o) for o in b.sent] == [{"cmd": "stop"}],
       "one stop after the mismatch: %r" % [wire(o) for o in b.sent])
 check(b._active_drive is None, "active drive cleared")
 
+# --- P18: a serial read failure triggers a reopen with backoff (issue #161) -
+print("P18: a serial read failure triggers a reopen (issue #161)")
+
+
+class RaisingSerial:
+    """Raises on the first read (a serial read failure), then blocks until
+    stop and returns a newline so the reader loop exits cleanly."""
+
+    def __init__(self, stop_event):
+        self.stop_event = stop_event
+        self.raised = False
+
+    def read(self, n=1):
+        if not self.raised:
+            self.raised = True
+            raise OSError("simulated serial read failure")
+        self.stop_event.wait()
+        return b"\n"
+
+    def write(self, data):
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        pass
+
+
+# P18a: the read fails, the reopen succeeds at once -> link_up restored and a
+# hello re-requested (the ESP may have rebooted, so the proto is re-learned).
+b = make_bridge()
+connect_calls = {"n": 0}
+reopen_seen = threading.Event()
+
+
+def ok_connect():
+    connect_calls["n"] += 1
+    reopen_seen.set()
+    return True
+
+
+b._connect_serial = ok_connect
+b._serial = RaisingSerial(b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t.start()
+ok = reopen_seen.wait(5.0)
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+check(ok and connect_calls["n"] >= 1,
+      "P18a reopen attempted after the read failure (connect called %d)" % connect_calls["n"])
+check(b.state.read().get("link_up") is True, "P18a link_up restored to true after the reopen")
+check(any(o.get("cmd") == "hello" for o in b.sent),
+      "P18a a hello request was re-sent after the reopen")
+
+# P18b: the first reconnect fails, the second succeeds -> the backoff retried.
+b = make_bridge()
+connect_calls = {"n": 0}
+
+
+def flaky_connect():
+    connect_calls["n"] += 1
+    return connect_calls["n"] >= 2  # first attempt fails, the second succeeds
+
+
+b._connect_serial = flaky_connect
+b._serial = RaisingSerial(b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t.start()
+deadline = time.monotonic() + 10.0
+while b.state.read().get("link_up") is not True and time.monotonic() < deadline:
+    time.sleep(0.05)
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+check(connect_calls["n"] >= 2,
+      "P18b the reopen retried after a failed connect (connect called %d)" % connect_calls["n"])
+check(b.state.read().get("link_up") is True, "P18b link_up restored after the backoff retry")
+
+# --- P19: one chunk carrying two lines yields both (issue #161) -------------
+print("P19: a single read chunk carrying two lines yields both (issue #161)")
+b = make_bridge()
+states = []
+orig_on_state = b._on_state
+
+
+def on_state_spy(msg):
+    states.append(msg)
+    orig_on_state(msg)
+
+
+b._on_state = on_state_spy
+data = b'{"type":"state","seq":5}\n{"type":"state","seq":6}\n'
+b._serial = FakeSerial(data, b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t.start()
+deadline = time.monotonic() + 5.0
+while len(states) < 2 and time.monotonic() < deadline:
+    time.sleep(0.01)
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+b._on_state = orig_on_state
+check(len(states) >= 2, "P19 both lines from one chunk were handled (got %d)" % len(states))
+if len(states) >= 2:
+    check(states[0].get("seq") == 5 and states[1].get("seq") == 6,
+          "P19 the two lines parsed in order: %r" % [s.get("seq") for s in states])
+
+# --- P20: a socket line over the cap is rejected (issue #161) ---------------
+print("P20: a socket line over 8 KiB is rejected and the connection closed (issue #161)")
+
+
+class FakeSocket:
+    def __init__(self, data):
+        self.buf = bytearray(data)
+        self.sent = b""
+        self.closed = False
+        self.timeout = None
+
+    def settimeout(self, t):
+        self.timeout = t
+
+    def recv(self, n=1):
+        if self.buf:
+            out = bytes(self.buf[:n])
+            del self.buf[:n]
+            return out
+        return b""
+
+    def sendall(self, data):
+        self.sent += data
+
+    def close(self):
+        self.closed = True
+
+
+b = make_bridge()
+fake = FakeSocket(b"A" * 9000)  # over the 8192 cap, no newline
+b._handle_client(fake)
+check(fake.closed, "P20 the connection is closed after the oversized line")
+check(b'line too long' in fake.sent, "P20 the oversized line is rejected: %r" % fake.sent[:60])
+
+# a normal command still works (no regression)
+fake2 = FakeSocket(b'{"cmd":"state"}\n')
+b._handle_client(fake2)
+check(fake2.closed, "P20 a normal command closes the connection")
+try:
+    resp = json.loads(fake2.sent.decode().strip())
+    check(isinstance(resp, dict) and "link_up" in resp,
+          "P20 a normal command returns the state JSON: %r" % resp)
+except Exception as e:
+    check(False, "P20 a normal command returns JSON (%s): %r" % (e, fake2.sent[:60]))
+
 print()
 mod.log.removeHandler(logcap)
 if failures:
     print("FAILED: %d check(s) failed" % len(failures))
     sys.exit(1)
-print("OK: all bridge proto (issue #200, #144, #212) checks passed")
+print("OK: all bridge proto (issue #200, #144, #212) and IO-recovery (issue #161) checks passed")
