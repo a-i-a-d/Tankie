@@ -461,8 +461,11 @@ class Bridge:
         # Issue #212: the bridge asks for hello itself. _hello_requested_at is
         # the monotonic time of the request sent by start() (None before it);
         # the writer loop re-sends once if no hello has arrived after
-        # _hello_retry_s. Written only before the worker threads start, and
-        # afterwards only by _writer_loop, so it needs no lock.
+        # _hello_retry_s. Written before the worker threads start, and
+        # afterwards by _writer_loop and by the reader thread's serial
+        # recovery path (_reopen_serial_with_backoff); both are atomic
+        # attribute stores and a stale read costs at most one extra idempotent
+        # hello request, so no lock is needed.
         self._hello_requested_at = None
         self._hello_retried = False
         self._hello_retry_s = self.HELLO_RETRY_S
@@ -861,9 +864,11 @@ class Bridge:
             if self._connect_serial():
                 # Re-request the hello handshake. link_up is set by _on_hello
                 # once the ESP acks it, so a dead ESP (port open but no hello)
-                # does not report link-up with an unestablished protocol. This
-                # matches the fresh-start path, which also only sets link_up
-                # from _on_hello (issue #161 review).
+                # does not report link-up with an unestablished protocol
+                # (issue #161 review). Note the fresh-start path (start())
+                # reports link_up optimistically once the port opens -- that is
+                # pre-existing; the recovery path intentionally waits for the
+                # hello so a dropped-then-dead link is not reported as up.
                 self._send_hello_request()
                 log.info("serial link re-opened; awaiting hello handshake")
                 return True
@@ -1150,6 +1155,10 @@ class Bridge:
                 if time.monotonic() > deadline:
                     conn.sendall(b'{"error":"timeout"}\n')
                     return
+                # Keep the in-flight recv from crossing the deadline: a client
+                # trickling one byte just under the per-recv timeout would
+                # otherwise hold the handler for an extra full recv timeout.
+                conn.settimeout(max(0.05, deadline - time.monotonic()))
                 chunk = conn.recv(4096)
                 if not chunk:
                     break

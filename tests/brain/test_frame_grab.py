@@ -343,6 +343,42 @@ def test_llhls_reopens_capture_after_repeated_failures(monkeypatch):
     assert len(released) >= 1, "the dead capture was released before re-opening"
 
 
+def test_llhls_reopen_survives_raising_capture(monkeypatch):
+    """Issue #161 review: a raising cv2.VideoCapture in the reopen branch must
+    not kill the decode thread; the loop retries and later succeeds."""
+    import brain.frame_grab as fg
+
+    opens = {"n": 0}
+
+    class FakeCap:
+        def __init__(self, url):
+            self.url = url
+
+        def read(self):
+            return True, make_frame()
+
+        def release(self):
+            pass
+
+    class FakeCv2:
+        @staticmethod
+        def VideoCapture(url):
+            opens["n"] += 1
+            if opens["n"] == 1:
+                raise RuntimeError("simulated capture open failure")
+            return FakeCap(url)
+
+    monkeypatch.setitem(sys.modules, "cv2", FakeCv2)
+    src = fg.LLHLSSource("rtsp://fake/cam")
+    src.start()
+    deadline = time.monotonic() + 15.0
+    while src.read() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    src.stop()
+    assert src.read() is not None, "a frame should arrive after the re-open recovers"
+    assert opens["n"] >= 2, "the capture was re-created after the raising open (opens %d)" % opens["n"]
+
+
 def _repo_root() -> str:
     from pathlib import Path
     return str(Path(__file__).resolve().parents[2])

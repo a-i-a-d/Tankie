@@ -805,6 +805,7 @@ b._stop.clear()
 b._on_state = orig_on_state
 check(bool(states), "P21 the short line was handled")
 check(elapsed_ms < 50, "P21 the short line was returned promptly (%.0f ms)" % elapsed_ms)
+check(not t.is_alive(), "P21 the reader thread exited cleanly on stop (quiet-link exit)")
 
 # --- P22: the real _connect_serial swaps the handle and resets _rx_buf ------
 print("P22: the real _connect_serial closes the old handle and resets _rx_buf (issue #161 review)")
@@ -854,6 +855,58 @@ check(ok, "P22 _connect_serial succeeded with the mocked port")
 check(b._serial is new_handle, "P22 the new handle is now active")
 check(closed["old"], "P22 the previous handle was closed")
 check(b._rx_buf == b"", "P22 _rx_buf was reset on reconnect")
+
+# --- P23: a stalled socket client is timed out at the total deadline --------
+print("P23: a stalled socket client is timed out at the total deadline (issue #161 review)")
+
+
+class StallingSocket:
+    """recv() blocks for ``block_s`` (longer than the deadline) then returns
+    one byte -- models a client that stalls just past the timeout."""
+
+    def __init__(self, block_s):
+        self.block_s = block_s
+        self.sent = b""
+        self.closed = False
+        self._served = False
+
+    def settimeout(self, t):
+        pass
+
+    def recv(self, n=1):
+        if not self._served:
+            self._served = True
+            time.sleep(self.block_s)
+            return b"x"
+        return b""
+
+    def sendall(self, data):
+        self.sent += data
+
+    def close(self):
+        self.closed = True
+
+
+# shorten the deadline so the test is fast (_handle_client reads mod.SOCKET_TIMEOUT_S)
+orig_timeout = mod.SOCKET_TIMEOUT_S
+mod.SOCKET_TIMEOUT_S = 0.3
+try:
+    b = make_bridge()
+    stall = StallingSocket(block_s=0.6)  # longer than the 0.3 s deadline
+    b._handle_client(stall)
+finally:
+    mod.SOCKET_TIMEOUT_S = orig_timeout
+check(b'{"error":"timeout"}' in stall.sent, "P23 the stalled client is timed out: %r" % stall.sent[:60])
+check(stall.closed, "P23 the connection is closed after the timeout")
+
+# --- P24: a serial line over 1024 bytes with no newline is bounded ----------
+print("P24: a serial line over 1024 bytes with no newline is bounded (issue #161 review)")
+b = make_bridge()
+b._serial = FakeSerial(b"A" * 2000, b._stop)  # 2000 bytes, no newline
+line = b._read_line()
+check(isinstance(line, str) and len(line) == 1024,
+      "P24 the over-long line is capped at 1024 (got %d)" % (len(line) if isinstance(line, str) else -1))
+check(b._rx_buf == b"", "P24 _rx_buf is cleared after the over-long line")
 
 print()
 mod.log.removeHandler(logcap)

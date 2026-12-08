@@ -163,7 +163,15 @@ class LLHLSSource:
                         continue
                     fail_count = 0
                     continue
-                ok, frame = cap.read()
+                try:
+                    ok, frame = cap.read()
+                except Exception as e:
+                    # A raising read (cv2.error on some backends) is a failed
+                    # read, not a fatal one: count it so the MAX_REOPEN_FAILS
+                    # path recovers instead of the outer except killing the
+                    # decode thread (issue #161 review).
+                    log.warning("LL-HLS read raised: %s", e)
+                    ok, frame = False, None
                 if ok and frame is not None:
                     fail_count = 0
                     with self._lock:
