@@ -452,20 +452,16 @@ fi
 "${SER_SETUP}" "${SER_SETUP_ARGS[@]}"
 
 # --- 8c. install the serial-bridge configuration ---------------------------
-# /etc/tankie is the runtime home for all Pi config (issue #53): the template
-# from the checkout is installed only if the file is missing, so admin edits
-# (auto_profile tuning, port changes) survive a re-run. --reset-config is the
-# escape hatch: when forwarded, the existing file is backed up (under an
-# unpredictable name, see the backup lines below) and the template replaces it.
+# /etc/tankie is the runtime home for all Pi config (issue #53). setup-serial.sh
+# (section 8b) is the single owner of this file: it installs the template when
+# the file is missing, and on --reset-config backs up the existing file (under
+# an unpredictable mktemp name) and replaces it with the template. We therefore
+# do NOT back up / reinstall here in the reset case: doing so would create a
+# second backup that holds the freshly-installed template instead of the user's
+# config (issue #176). Only the non-reset "install if missing" safety net and
+# the ownership fixup remain.
 if [ "${RESET_CONFIG}" -eq 1 ]; then
-  if [ -f "${TANKIE_SER_CONF}" ]; then
-    BACKUP="$(mktemp "${TANKIE_SER_CONF}.bak.XXXXXX")"   # O_EXCL, root: no predictable name
-    cp -P --remove-destination -- "${TANKIE_SER_CONF}" "${BACKUP}"   # -P: copy a symlink as a link, never its target
-    if [ -f "${BACKUP}" ] && [ ! -L "${BACKUP}" ]; then chmod 0644 -- "${BACKUP}"; fi
-    log "  serial-bridge config backed up to ${BACKUP}"
-  fi
-  log "Installing serial-bridge configuration to ${TANKIE_SER_CONF} (reset requested)"
-  install -m 0644 "${SRC_SERIAL_YAML}" "${TANKIE_SER_CONF}"
+  log "Serial-bridge configuration reset handled by setup-serial.sh (8b) — skipping duplicate backup/install (issue #176)"
 else
   if [ ! -f "${TANKIE_SER_CONF}" ]; then
     install -m 0644 "${SRC_SERIAL_YAML}" "${TANKIE_SER_CONF}"
