@@ -748,10 +748,18 @@ class Bridge:
                 if self._stop.wait(0.05):
                     return None
                 continue
-            chunk = ser.read(256)
-            if not chunk:
-                continue  # timeout; loop re-checks _stop
-            self._rx_buf += chunk
+            # Read only what is available (ser.in_waiting) so a short ESP line
+            # is returned the moment it arrives. ser.read(256) blocked for the
+            # full 0.1 s port timeout on every line (ESP lines are <= 255 bytes,
+            # so the 256th byte never arrives in time) -- a ~100 ms regression
+            # on the reflex hot path (issue #161 review).
+            n = ser.in_waiting
+            if n:
+                self._rx_buf += ser.read(min(n, 4096))
+                continue
+            # Nothing available yet: brief pause, then re-check _stop.
+            if self._stop.wait(0.01):
+                return None
 
     @staticmethod
     def _extract_json(line):
@@ -851,9 +859,13 @@ class Bridge:
             self._hello_retried = False
             self._hello_requested_at = time.monotonic()
             if self._connect_serial():
+                # Re-request the hello handshake. link_up is set by _on_hello
+                # once the ESP acks it, so a dead ESP (port open but no hello)
+                # does not report link-up with an unestablished protocol. This
+                # matches the fresh-start path, which also only sets link_up
+                # from _on_hello (issue #161 review).
                 self._send_hello_request()
-                self.state.update(link_up=True)
-                log.info("serial link re-established")
+                log.info("serial link re-opened; awaiting hello handshake")
                 return True
             log.warning("serial reopen failed; retrying in %.0fs", delay)
             if self._stop.wait(delay):
@@ -1129,7 +1141,15 @@ class Bridge:
         try:
             conn.settimeout(SOCKET_TIMEOUT_S)
             data = b""
+            # Total deadline across the whole read (issue #161 review): the
+            # per-recv timeout alone does not stop a client that trickles one
+            # byte just under the timeout, which would hold this handler thread
+            # (and, if clients are served sequentially, every other client) open.
+            deadline = time.monotonic() + SOCKET_TIMEOUT_S
             while b"\n" not in data:
+                if time.monotonic() > deadline:
+                    conn.sendall(b'{"error":"timeout"}\n')
+                    return
                 chunk = conn.recv(4096)
                 if not chunk:
                     break

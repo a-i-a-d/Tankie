@@ -129,6 +129,11 @@ class FakeSerial:
         self.buf = bytearray(data)
         self.stop_event = stop_event
 
+    @property
+    def in_waiting(self):
+        # bytes currently available to read (models pyserial's in_waiting)
+        return len(self.buf)
+
     def read(self, n=1):
         if self.buf:
             out = bytes(self.buf[:n])
@@ -564,12 +569,19 @@ print("P18: a serial read failure triggers a reopen (issue #161)")
 
 
 class RaisingSerial:
-    """Raises on the first read (a serial read failure), then blocks until
-    stop and returns a newline so the reader loop exits cleanly."""
+    """Fails on the first serial access (a serial read failure), then reports
+    nothing waiting so the reader loop exits cleanly on stop."""
 
     def __init__(self, stop_event):
         self.stop_event = stop_event
         self.raised = False
+
+    @property
+    def in_waiting(self):
+        if not self.raised:
+            self.raised = True
+            raise OSError("simulated serial read failure")
+        return 0
 
     def read(self, n=1):
         if not self.raised:
@@ -609,12 +621,16 @@ b._serial = RaisingSerial(b._stop)
 t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
 t.start()
 ok = reopen_seen.wait(5.0)
+# Simulate the ESP's hello response arriving after the reconnect. link_up is
+# now set by _on_hello (not the reopen path), so a dead ESP (port open but no
+# hello) would not report link-up (issue #161 review).
+b._on_hello({"proto": mod.EXPECTED_PROTO, "fw": "test"})
 b._stop.set()
 t.join(5.0)
 b._stop.clear()
 check(ok and connect_calls["n"] >= 1,
       "P18a reopen attempted after the read failure (connect called %d)" % connect_calls["n"])
-check(b.state.read().get("link_up") is True, "P18a link_up restored to true after the reopen")
+check(b.state.read().get("link_up") is True, "P18a link_up restored to true after the hello ack")
 check(any(o.get("cmd") == "hello" for o in b.sent),
       "P18a a hello request was re-sent after the reopen")
 
@@ -632,15 +648,19 @@ b._connect_serial = flaky_connect
 b._serial = RaisingSerial(b._stop)
 t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
 t.start()
+# Wait for the backoff retry to succeed (the 2nd connect call).
 deadline = time.monotonic() + 10.0
-while b.state.read().get("link_up") is not True and time.monotonic() < deadline:
+while connect_calls["n"] < 2 and time.monotonic() < deadline:
     time.sleep(0.05)
+# Simulate the ESP's hello response after the successful reconnect (link_up is
+# set by _on_hello, not the reopen path -- issue #161 review).
+b._on_hello({"proto": mod.EXPECTED_PROTO, "fw": "test"})
 b._stop.set()
 t.join(5.0)
 b._stop.clear()
 check(connect_calls["n"] >= 2,
       "P18b the reopen retried after a failed connect (connect called %d)" % connect_calls["n"])
-check(b.state.read().get("link_up") is True, "P18b link_up restored after the backoff retry")
+check(b.state.read().get("link_up") is True, "P18b link_up restored after the hello ack")
 
 # --- P19: one chunk carrying two lines yields both (issue #161) -------------
 print("P19: a single read chunk carrying two lines yields both (issue #161)")
@@ -715,6 +735,125 @@ try:
           "P20 a normal command returns the state JSON: %r" % resp)
 except Exception as e:
     check(False, "P20 a normal command returns JSON (%s): %r" % (e, fake2.sent[:60]))
+
+# --- P21: a short line is returned promptly (no 100 ms read regression) -----
+print("P21: a short line is returned promptly (issue #161 review)")
+
+
+class PromptSerial:
+    """Models pyserial: read(n) blocks ~100 ms when n exceeds the bytes
+    available (the old ser.read(256) cost on a short line). in_waiting reports
+    the available count so the bridge can read only that and avoid the block."""
+
+    def __init__(self, line, stop_event):
+        self.buf = bytearray(line)
+        self.stop_event = stop_event
+
+    @property
+    def in_waiting(self):
+        return len(self.buf)
+
+    def read(self, n=1):
+        avail = len(self.buf)
+        if avail:
+            take = min(n, avail)
+            out = bytes(self.buf[:take])
+            del self.buf[:take]
+            if n > avail:  # caller asked for more than is here -> pyserial waits
+                self.stop_event.wait(0.1)
+            return out
+        if self.stop_event.wait(0.1):
+            return b"\n"
+        return b""
+
+    def write(self, data):
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        pass
+
+
+b = make_bridge()
+states = []
+orig_on_state = b._on_state
+
+
+def on_state_spy(msg):
+    states.append(msg)
+    orig_on_state(msg)
+
+
+b._on_state = on_state_spy
+short_line = b'{"type":"state","seq":42}\n'  # 30 bytes, well under 256
+b._serial = PromptSerial(short_line, b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t0 = time.monotonic()
+t.start()
+deadline = time.monotonic() + 5.0
+while not states and time.monotonic() < deadline:
+    time.sleep(0.005)
+elapsed_ms = (time.monotonic() - t0) * 1000.0
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+b._on_state = orig_on_state
+check(bool(states), "P21 the short line was handled")
+check(elapsed_ms < 50, "P21 the short line was returned promptly (%.0f ms)" % elapsed_ms)
+
+# --- P22: the real _connect_serial swaps the handle and resets _rx_buf ------
+print("P22: the real _connect_serial closes the old handle and resets _rx_buf (issue #161 review)")
+b = make_bridge()
+closed = {"old": False, "new": False}
+
+
+class TrackSerial:
+    def __init__(self, tag):
+        self.tag = tag
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        closed[self.tag] = True
+
+    def write(self, data):
+        return len(data)
+
+    def flush(self):
+        pass
+
+    @property
+    def in_waiting(self):
+        return 0
+
+    def read(self, n=1):
+        return b""
+
+
+old_handle = TrackSerial("old")
+new_handle = TrackSerial("new")
+b._serial = old_handle
+b._rx_buf = b"stale"
+port_path = os.path.join(sandbox, "ttyFAKE")
+open(port_path, "w").close()
+b.cfg["serial_port"] = port_path
+b.cfg["baud"] = 921600
+orig_serial = mod.serial.Serial
+mod.serial.Serial = lambda port, baud, timeout=0.1: new_handle
+try:
+    ok = b._connect_serial()
+finally:
+    mod.serial.Serial = orig_serial
+check(ok, "P22 _connect_serial succeeded with the mocked port")
+check(b._serial is new_handle, "P22 the new handle is now active")
+check(closed["old"], "P22 the previous handle was closed")
+check(b._rx_buf == b"", "P22 _rx_buf was reset on reconnect")
 
 print()
 mod.log.removeHandler(logcap)

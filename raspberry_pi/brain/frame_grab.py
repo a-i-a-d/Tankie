@@ -141,13 +141,26 @@ class LLHLSSource:
         cap = None
         fail_count = 0
         try:
-            cap = cv2.VideoCapture(self._url)
+            try:
+                cap = cv2.VideoCapture(self._url)
+            except Exception as e:
+                log.warning("LL-HLS capture open failed: %s", e)
+                cap = None
             while not self._stop.is_set():
                 if cap is None:
                     # (re)open after repeated failures; brief backoff first
                     if self._stop.wait(self.REOPEN_BACKOFF_S):
                         break
-                    cap = cv2.VideoCapture(self._url)
+                    try:
+                        cap = cv2.VideoCapture(self._url)
+                    except Exception as e:
+                        # A failed re-open must not kill the decode thread
+                        # (issue #161 review): log it and retry on the next
+                        # iteration instead of wedging permanently.
+                        log.warning("LL-HLS capture re-open failed: %s", e)
+                        cap = None
+                        fail_count = 0
+                        continue
                     fail_count = 0
                     continue
                 ok, frame = cap.read()

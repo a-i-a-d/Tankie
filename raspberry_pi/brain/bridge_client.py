@@ -42,8 +42,10 @@ class BridgeClient:
         Timeout (seconds) applied to both the connect and the read.
     """
 
-    # Issue #161: cap the response buffer (mirrors the bridge's socket cap),
-    # so a misbehaving bridge cannot make the reflex loop buffer unboundedly.
+    # Issue #161: cap the response buffer at the same 8 KiB bound the bridge
+    # applies to client->bridge request lines (SOCKET_LINE_MAX), here in the
+    # bridge->client response direction, so a misbehaving bridge cannot make
+    # the reflex loop buffer unboundedly.
     MAX_RESPONSE_BYTES = 8192
 
     def __init__(self, socket_path: str, timeout_s: float = 1.0) -> None:
