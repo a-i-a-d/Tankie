@@ -461,7 +461,7 @@ fi
 # config (issue #176). Only the non-reset "install if missing" safety net and
 # the ownership fixup remain.
 if [ "${RESET_CONFIG}" -eq 1 ]; then
-  log "Serial-bridge configuration reset handled by setup-serial.sh (8b) — skipping duplicate backup/install (issue #176)"
+  log "Serial-bridge configuration reset handled by setup-serial.sh — skipping duplicate backup/install (issue #176)"
 else
   if [ ! -f "${TANKIE_SER_CONF}" ]; then
     install -m 0644 "${SRC_SERIAL_YAML}" "${TANKIE_SER_CONF}"
