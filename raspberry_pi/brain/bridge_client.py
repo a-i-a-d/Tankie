@@ -42,6 +42,12 @@ class BridgeClient:
         Timeout (seconds) applied to both the connect and the read.
     """
 
+    # Issue #161: cap the response buffer at the same 8 KiB bound the bridge
+    # applies to client->bridge request lines (SOCKET_LINE_MAX), here in the
+    # bridge->client response direction, so a misbehaving bridge cannot make
+    # the reflex loop buffer unboundedly.
+    MAX_RESPONSE_BYTES = 8192
+
     def __init__(self, socket_path: str, timeout_s: float = 1.0) -> None:
         self._socket_path = socket_path
         self._timeout_s = max(0.05, float(timeout_s))
@@ -77,6 +83,8 @@ class BridgeClient:
                 if not chunk:
                     break
                 data += chunk
+                if len(data) > self.MAX_RESPONSE_BYTES:
+                    return _err("bridge response too large")
             if not data:
                 return _err("bridge closed without a response")
 

@@ -300,6 +300,85 @@ def test_llhls_no_cv2_module_still_imports_and_returns_none():
     assert "NO_CV2_OK" in res.stdout
 
 
+def test_llhls_reopens_capture_after_repeated_failures(monkeypatch):
+    """Issue #161: after MAX_REOPEN_FAILS failed reads the capture is released
+    and re-opened, so a dead stream (mediamtx restart, network blip) recovers
+    on its own instead of staying black."""
+    import brain.frame_grab as fg
+
+    total_reads = {"n": 0}
+    created = []
+    released = []
+    fails_before_success = 25  # >= LLHLSSource.MAX_REOPEN_FAILS (20)
+
+    class FakeCap:
+        def __init__(self, url):
+            self.url = url
+
+        def read(self):
+            total_reads["n"] += 1
+            if total_reads["n"] <= fails_before_success:
+                return False, None
+            return True, make_frame()
+
+        def release(self):
+            released.append(self)
+
+    class FakeCv2:
+        @staticmethod
+        def VideoCapture(url):
+            cap = FakeCap(url)
+            created.append(cap)
+            return cap
+
+    monkeypatch.setitem(sys.modules, "cv2", FakeCv2)
+    src = fg.LLHLSSource("rtsp://fake/cam")
+    src.start()
+    deadline = time.monotonic() + 15.0
+    while src.read() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    src.stop()
+    assert src.read() is not None, "a frame should arrive after the capture is re-opened"
+    assert len(created) >= 2, "the capture was re-created after repeated failures (created %d)" % len(created)
+    assert len(released) >= 1, "the dead capture was released before re-opening"
+
+
+def test_llhls_reopen_survives_raising_capture(monkeypatch):
+    """Issue #161 review: a raising cv2.VideoCapture in the reopen branch must
+    not kill the decode thread; the loop retries and later succeeds."""
+    import brain.frame_grab as fg
+
+    opens = {"n": 0}
+
+    class FakeCap:
+        def __init__(self, url):
+            self.url = url
+
+        def read(self):
+            return True, make_frame()
+
+        def release(self):
+            pass
+
+    class FakeCv2:
+        @staticmethod
+        def VideoCapture(url):
+            opens["n"] += 1
+            if opens["n"] == 1:
+                raise RuntimeError("simulated capture open failure")
+            return FakeCap(url)
+
+    monkeypatch.setitem(sys.modules, "cv2", FakeCv2)
+    src = fg.LLHLSSource("rtsp://fake/cam")
+    src.start()
+    deadline = time.monotonic() + 15.0
+    while src.read() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    src.stop()
+    assert src.read() is not None, "a frame should arrive after the re-open recovers"
+    assert opens["n"] >= 2, "the capture was re-created after the raising open (opens %d)" % opens["n"]
+
+
 def _repo_root() -> str:
     from pathlib import Path
     return str(Path(__file__).resolve().parents[2])

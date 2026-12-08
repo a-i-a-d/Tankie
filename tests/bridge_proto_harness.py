@@ -45,12 +45,14 @@
 # Usage: python3 tests/bridge_proto_harness.py
 import atexit
 import importlib.util
+import json
 import logging
 import os
 import shutil
 import sys
 import tempfile
 import threading
+import time
 import types
 
 failures = []
@@ -126,6 +128,11 @@ class FakeSerial:
     def __init__(self, data, stop_event):
         self.buf = bytearray(data)
         self.stop_event = stop_event
+
+    @property
+    def in_waiting(self):
+        # bytes currently available to read (models pyserial's in_waiting)
+        return len(self.buf)
 
     def read(self, n=1):
         if self.buf:
@@ -557,9 +564,353 @@ check([wire(o) for o in b.sent] == [{"cmd": "stop"}],
       "one stop after the mismatch: %r" % [wire(o) for o in b.sent])
 check(b._active_drive is None, "active drive cleared")
 
+# --- P18: a serial read failure triggers a reopen with backoff (issue #161) -
+print("P18: a serial read failure triggers a reopen (issue #161)")
+
+
+class RaisingSerial:
+    """Fails on the first serial access (a serial read failure), then reports
+    nothing waiting so the reader loop exits cleanly on stop."""
+
+    def __init__(self, stop_event):
+        self.stop_event = stop_event
+        self.raised = False
+
+    @property
+    def in_waiting(self):
+        if not self.raised:
+            self.raised = True
+            raise OSError("simulated serial read failure")
+        return 0
+
+    def read(self, n=1):
+        if not self.raised:
+            self.raised = True
+            raise OSError("simulated serial read failure")
+        self.stop_event.wait()
+        return b"\n"
+
+    def write(self, data):
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        pass
+
+
+# P18a: the read fails, the reopen succeeds at once -> link_up restored and a
+# hello re-requested (the ESP may have rebooted, so the proto is re-learned).
+b = make_bridge()
+connect_calls = {"n": 0}
+reopen_seen = threading.Event()
+
+
+def ok_connect():
+    connect_calls["n"] += 1
+    reopen_seen.set()
+    return True
+
+
+b._connect_serial = ok_connect
+b._serial = RaisingSerial(b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t.start()
+ok = reopen_seen.wait(5.0)
+# Simulate the ESP's hello response arriving after the reconnect. link_up is
+# now set by _on_hello (not the reopen path), so a dead ESP (port open but no
+# hello) would not report link-up (issue #161 review).
+b._on_hello({"proto": mod.EXPECTED_PROTO, "fw": "test"})
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+check(ok and connect_calls["n"] >= 1,
+      "P18a reopen attempted after the read failure (connect called %d)" % connect_calls["n"])
+check(b.state.read().get("link_up") is True, "P18a link_up restored to true after the hello ack")
+check(any(o.get("cmd") == "hello" for o in b.sent),
+      "P18a a hello request was re-sent after the reopen")
+
+# P18b: the first reconnect fails, the second succeeds -> the backoff retried.
+b = make_bridge()
+connect_calls = {"n": 0}
+
+
+def flaky_connect():
+    connect_calls["n"] += 1
+    return connect_calls["n"] >= 2  # first attempt fails, the second succeeds
+
+
+b._connect_serial = flaky_connect
+b._serial = RaisingSerial(b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t.start()
+# Wait for the backoff retry to succeed (the 2nd connect call).
+deadline = time.monotonic() + 10.0
+while connect_calls["n"] < 2 and time.monotonic() < deadline:
+    time.sleep(0.05)
+# Simulate the ESP's hello response after the successful reconnect (link_up is
+# set by _on_hello, not the reopen path -- issue #161 review).
+b._on_hello({"proto": mod.EXPECTED_PROTO, "fw": "test"})
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+check(connect_calls["n"] >= 2,
+      "P18b the reopen retried after a failed connect (connect called %d)" % connect_calls["n"])
+check(b.state.read().get("link_up") is True, "P18b link_up restored after the hello ack")
+
+# --- P19: one chunk carrying two lines yields both (issue #161) -------------
+print("P19: a single read chunk carrying two lines yields both (issue #161)")
+b = make_bridge()
+states = []
+orig_on_state = b._on_state
+
+
+def on_state_spy(msg):
+    states.append(msg)
+    orig_on_state(msg)
+
+
+b._on_state = on_state_spy
+data = b'{"type":"state","seq":5}\n{"type":"state","seq":6}\n'
+b._serial = FakeSerial(data, b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t.start()
+deadline = time.monotonic() + 5.0
+while len(states) < 2 and time.monotonic() < deadline:
+    time.sleep(0.01)
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+b._on_state = orig_on_state
+check(len(states) >= 2, "P19 both lines from one chunk were handled (got %d)" % len(states))
+if len(states) >= 2:
+    check(states[0].get("seq") == 5 and states[1].get("seq") == 6,
+          "P19 the two lines parsed in order: %r" % [s.get("seq") for s in states])
+
+# --- P20: a socket line over the cap is rejected (issue #161) ---------------
+print("P20: a socket line over 8 KiB is rejected and the connection closed (issue #161)")
+
+
+class FakeSocket:
+    def __init__(self, data):
+        self.buf = bytearray(data)
+        self.sent = b""
+        self.closed = False
+        self.timeout = None
+
+    def settimeout(self, t):
+        self.timeout = t
+
+    def recv(self, n=1):
+        if self.buf:
+            out = bytes(self.buf[:n])
+            del self.buf[:n]
+            return out
+        return b""
+
+    def sendall(self, data):
+        self.sent += data
+
+    def close(self):
+        self.closed = True
+
+
+b = make_bridge()
+fake = FakeSocket(b"A" * 9000)  # over the 8192 cap, no newline
+b._handle_client(fake)
+check(fake.closed, "P20 the connection is closed after the oversized line")
+check(b'line too long' in fake.sent, "P20 the oversized line is rejected: %r" % fake.sent[:60])
+
+# a normal command still works (no regression)
+fake2 = FakeSocket(b'{"cmd":"state"}\n')
+b._handle_client(fake2)
+check(fake2.closed, "P20 a normal command closes the connection")
+try:
+    resp = json.loads(fake2.sent.decode().strip())
+    check(isinstance(resp, dict) and "link_up" in resp,
+          "P20 a normal command returns the state JSON: %r" % resp)
+except Exception as e:
+    check(False, "P20 a normal command returns JSON (%s): %r" % (e, fake2.sent[:60]))
+
+# --- P21: a short line is returned promptly (no 100 ms read regression) -----
+print("P21: a short line is returned promptly (issue #161 review)")
+
+
+class PromptSerial:
+    """Models pyserial: read(n) blocks ~100 ms when n exceeds the bytes
+    available (the old ser.read(256) cost on a short line). in_waiting reports
+    the available count so the bridge can read only that and avoid the block."""
+
+    def __init__(self, line, stop_event):
+        self.buf = bytearray(line)
+        self.stop_event = stop_event
+
+    @property
+    def in_waiting(self):
+        return len(self.buf)
+
+    def read(self, n=1):
+        avail = len(self.buf)
+        if avail:
+            take = min(n, avail)
+            out = bytes(self.buf[:take])
+            del self.buf[:take]
+            if n > avail:  # caller asked for more than is here -> pyserial waits
+                self.stop_event.wait(0.1)
+            return out
+        if self.stop_event.wait(0.1):
+            return b"\n"
+        return b""
+
+    def write(self, data):
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        pass
+
+
+b = make_bridge()
+states = []
+orig_on_state = b._on_state
+
+
+def on_state_spy(msg):
+    states.append(msg)
+    orig_on_state(msg)
+
+
+b._on_state = on_state_spy
+short_line = b'{"type":"state","seq":42}\n'  # 30 bytes, well under 256
+b._serial = PromptSerial(short_line, b._stop)
+t = threading.Thread(target=lambda: mod.Bridge._reader_loop(b), daemon=True)
+t0 = time.monotonic()
+t.start()
+deadline = time.monotonic() + 5.0
+while not states and time.monotonic() < deadline:
+    time.sleep(0.005)
+elapsed_ms = (time.monotonic() - t0) * 1000.0
+b._stop.set()
+t.join(5.0)
+b._stop.clear()
+b._on_state = orig_on_state
+check(bool(states), "P21 the short line was handled")
+check(elapsed_ms < 50, "P21 the short line was returned promptly (%.0f ms)" % elapsed_ms)
+check(not t.is_alive(), "P21 the reader thread exited cleanly on stop (quiet-link exit)")
+
+# --- P22: the real _connect_serial swaps the handle and resets _rx_buf ------
+print("P22: the real _connect_serial closes the old handle and resets _rx_buf (issue #161 review)")
+b = make_bridge()
+closed = {"old": False, "new": False}
+
+
+class TrackSerial:
+    def __init__(self, tag):
+        self.tag = tag
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        closed[self.tag] = True
+
+    def write(self, data):
+        return len(data)
+
+    def flush(self):
+        pass
+
+    @property
+    def in_waiting(self):
+        return 0
+
+    def read(self, n=1):
+        return b""
+
+
+old_handle = TrackSerial("old")
+new_handle = TrackSerial("new")
+b._serial = old_handle
+b._rx_buf = b"stale"
+port_path = os.path.join(sandbox, "ttyFAKE")
+open(port_path, "w").close()
+b.cfg["serial_port"] = port_path
+b.cfg["baud"] = 921600
+orig_serial = mod.serial.Serial
+mod.serial.Serial = lambda port, baud, timeout=0.1: new_handle
+try:
+    ok = b._connect_serial()
+finally:
+    mod.serial.Serial = orig_serial
+check(ok, "P22 _connect_serial succeeded with the mocked port")
+check(b._serial is new_handle, "P22 the new handle is now active")
+check(closed["old"], "P22 the previous handle was closed")
+check(b._rx_buf == b"", "P22 _rx_buf was reset on reconnect")
+
+# --- P23: a stalled socket client is timed out at the total deadline --------
+print("P23: a stalled socket client is timed out at the total deadline (issue #161 review)")
+
+
+class StallingSocket:
+    """recv() blocks for ``block_s`` (longer than the deadline) then returns
+    one byte -- models a client that stalls just past the timeout."""
+
+    def __init__(self, block_s):
+        self.block_s = block_s
+        self.sent = b""
+        self.closed = False
+        self._served = False
+
+    def settimeout(self, t):
+        pass
+
+    def recv(self, n=1):
+        if not self._served:
+            self._served = True
+            time.sleep(self.block_s)
+            return b"x"
+        return b""
+
+    def sendall(self, data):
+        self.sent += data
+
+    def close(self):
+        self.closed = True
+
+
+# shorten the deadline so the test is fast (_handle_client reads mod.SOCKET_TIMEOUT_S)
+orig_timeout = mod.SOCKET_TIMEOUT_S
+mod.SOCKET_TIMEOUT_S = 0.3
+try:
+    b = make_bridge()
+    stall = StallingSocket(block_s=0.6)  # longer than the 0.3 s deadline
+    b._handle_client(stall)
+finally:
+    mod.SOCKET_TIMEOUT_S = orig_timeout
+check(b'{"error":"timeout"}' in stall.sent, "P23 the stalled client is timed out: %r" % stall.sent[:60])
+check(stall.closed, "P23 the connection is closed after the timeout")
+
+# --- P24: a serial line over 1024 bytes with no newline is bounded ----------
+print("P24: a serial line over 1024 bytes with no newline is bounded (issue #161 review)")
+b = make_bridge()
+b._serial = FakeSerial(b"A" * 2000, b._stop)  # 2000 bytes, no newline
+line = b._read_line()
+check(isinstance(line, str) and len(line) == 1024,
+      "P24 the over-long line is capped at 1024 (got %d)" % (len(line) if isinstance(line, str) else -1))
+check(b._rx_buf == b"", "P24 _rx_buf is cleared after the over-long line")
+
 print()
 mod.log.removeHandler(logcap)
 if failures:
     print("FAILED: %d check(s) failed" % len(failures))
     sys.exit(1)
-print("OK: all bridge proto (issue #200, #144, #212) checks passed")
+print("OK: all bridge proto (issue #200, #144, #212) and IO-recovery (issue #161) checks passed")

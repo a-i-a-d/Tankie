@@ -195,6 +195,14 @@ def _printable_ascii(text):
 # (without its newline) may hold at most 255 bytes.
 ESP_LINE_MAX = 255
 
+# Issue #161: the Unix socket (client <-> bridge) line cap and per-connection
+# timeout. The serial wire has its own tighter limits (ESP_LINE_MAX on the
+# write, 1024 on the read); these cap the *socket* buffer against a
+# misbehaving client and bound a stuck connection. 8 KiB is ~30x above the
+# largest real command (set_wifi, bounded by ESP_LINE_MAX).
+SOCKET_LINE_MAX = 8192
+SOCKET_TIMEOUT_S = 5.0
+
 
 def _wire_line(obj):
     """Encode one NDJSON command line (no newline) as UTF-8 bytes.
@@ -428,6 +436,9 @@ class Bridge:
         self._wifi_waiter = None
         self._write_lock = threading.Lock() # one NDJSON line on the wire at a time
         self._serial = None
+        # Issue #161: persistent receive buffer for chunked serial reads
+        # (reader thread only; see _read_line). Reset on (re)connect.
+        self._rx_buf = b""
         self._sock = None
         # Guards the self._serial reference (stop() may race the worker threads).
         self._serial_lock = threading.Lock()
@@ -450,8 +461,11 @@ class Bridge:
         # Issue #212: the bridge asks for hello itself. _hello_requested_at is
         # the monotonic time of the request sent by start() (None before it);
         # the writer loop re-sends once if no hello has arrived after
-        # _hello_retry_s. Written only before the worker threads start, and
-        # afterwards only by _writer_loop, so it needs no lock.
+        # _hello_retry_s. Written before the worker threads start, and
+        # afterwards by _writer_loop and by the reader thread's serial
+        # recovery path (_reopen_serial_with_backoff); both are atomic
+        # attribute stores and a stale read costs at most one extra idempotent
+        # hello request, so no lock is needed.
         self._hello_requested_at = None
         self._hello_retried = False
         self._hello_retry_s = self.HELLO_RETRY_S
@@ -509,14 +523,38 @@ class Bridge:
 
     # -- serial I/O ----------------------------------------------------------
 
-    def _open_serial(self):
+    def _connect_serial(self) -> bool:
+        """Open the serial port. Returns True on success, False on failure.
+
+        Non-fatal so it can be called from both start() (which exits on
+        failure) and the reader loop's recovery path (which retries with
+        backoff). Swaps the handle under _serial_lock and closes the old one,
+        so a runtime link drop never leaves two handles open (issue #161).
+        """
         port = self.cfg["serial_port"]
         if not os.path.exists(port):
             log.error("serial port %s not found", port)
-            sys.exit(1)
-        self._serial = serial.Serial(port, self.cfg["baud"], timeout=0.1)
-        self._serial.reset_input_buffer()
+            return False
+        try:
+            ser = serial.Serial(port, self.cfg["baud"], timeout=0.1)
+            ser.reset_input_buffer()
+        except Exception as e:
+            log.error("failed to open serial port %s: %s", port, e)
+            return False
+        with self._serial_lock:
+            old, self._serial = self._serial, ser
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        self._rx_buf = b""
         log.info("opened %s @ %d baud", port, self.cfg["baud"])
+        return True
+
+    def _open_serial(self):
+        if not self._connect_serial():
+            sys.exit(1)
 
     def _send_line(self, obj):
         """Write one NDJSON command line to the ESP (UTF-8, see _wire_line).
@@ -688,17 +726,43 @@ class Bridge:
         return new_speed, new_steer, clamped
 
     def _read_line(self):
-        """Read one complete line from the serial port (blocking with timeout)."""
-        buf = b""
+        """Read one complete line from the serial port (blocking with timeout).
+
+        Reads in chunks (not one byte per syscall) into the persistent
+        ``_rx_buf`` so a chunk carrying several lines is not lost (issue #161).
+        Returns the line (str), or ``None`` once ``_stop`` is set so the reader
+        thread exits cleanly instead of only via the error path.
+        """
         while True:
-            b = self._serial.read(1)
-            if not b:
+            if self._stop.is_set():
+                return None
+            nl = self._rx_buf.find(b"\n")
+            if nl != -1:
+                line, self._rx_buf = self._rx_buf[:nl], self._rx_buf[nl + 1:]
+                return line.decode("utf-8", errors="replace").rstrip("\r\n")
+            if len(self._rx_buf) > 1024:
+                line, self._rx_buf = self._rx_buf[:1024], b""
+                return line.decode("utf-8", errors="replace")
+            with self._serial_lock:
+                ser = self._serial
+            if ser is None:
+                # handle closed (stop or reopen in progress): wait, then
+                # re-check _stop
+                if self._stop.wait(0.05):
+                    return None
                 continue
-            buf += b
-            if b == b"\n":
-                return buf.decode("utf-8", errors="replace").rstrip("\r\n")
-            if len(buf) > 1024:
-                return buf.decode("utf-8", errors="replace")
+            # Read only what is available (ser.in_waiting) so a short ESP line
+            # is returned the moment it arrives. ser.read(256) blocked for the
+            # full 0.1 s port timeout on every line (ESP lines are <= 255 bytes,
+            # so the 256th byte never arrives in time) -- a ~100 ms regression
+            # on the reflex hot path (issue #161 review).
+            n = ser.in_waiting
+            if n:
+                self._rx_buf += ser.read(min(n, 4096))
+                continue
+            # Nothing available yet: brief pause, then re-check _stop.
+            if self._stop.wait(0.01):
+                return None
 
     @staticmethod
     def _extract_json(line):
@@ -733,11 +797,14 @@ class Bridge:
             try:
                 line = self._read_line()
             except Exception as e:
-                log.error("read error: %s", e)
+                log.error("read error: %s — reopening serial", e)
                 self.state.update(link_up=False)
-                time.sleep(1)
+                if not self._reopen_serial_with_backoff():
+                    break  # _stop was set during recovery
                 continue
 
+            if line is None:
+                break  # _stop set -> clean exit
             # issue #57: the ESP emits a burst of non-newline boot noise right
             # before its first protocol line after a reset, so garbage and a
             # real message (e.g. the hello handshake) can share one line.
@@ -773,6 +840,43 @@ class Bridge:
 
             elif mtype == "state":
                 self._on_state(msg)
+
+    def _reopen_serial_with_backoff(self) -> bool:
+        """Reopen the serial port with exponential backoff after a read failure.
+
+        Issue #161: the old loop retried the same (broken) handle forever.
+        This closes it, resets the receive buffer and the hello handshake (the
+        ESP may have rebooted, so the proto is re-learned from a fresh hello),
+        and retries the connect until it succeeds or _stop is set.
+
+        Returns True once the port is open again (and a hello re-requested),
+        False if _stop was set during recovery.
+        """
+        delay = 1.0
+        while not self._stop.is_set():
+            # Reset the proto handshake under the same lock _on_hello uses so a
+            # concurrent drive check never sees a torn state.
+            with self._mode_lock:
+                self._proto = None
+                self._proto_ok = None
+            self._hello_retried = False
+            self._hello_requested_at = time.monotonic()
+            if self._connect_serial():
+                # Re-request the hello handshake. link_up is set by _on_hello
+                # once the ESP acks it, so a dead ESP (port open but no hello)
+                # does not report link-up with an unestablished protocol
+                # (issue #161 review). Note the fresh-start path (start())
+                # reports link_up optimistically once the port opens -- that is
+                # pre-existing; the recovery path intentionally waits for the
+                # hello so a dropped-then-dead link is not reported as up.
+                self._send_hello_request()
+                log.info("serial link re-opened; awaiting hello handshake")
+                return True
+            log.warning("serial reopen failed; retrying in %.0fs", delay)
+            if self._stop.wait(delay):
+                return False
+            delay = min(delay * 2, 30.0)
+        return False
 
     # -- writer thread (keep-alive) ------------------------------------------
 
@@ -1040,12 +1144,28 @@ class Bridge:
 
     def _handle_client(self, conn):
         try:
+            conn.settimeout(SOCKET_TIMEOUT_S)
             data = b""
+            # Total deadline across the whole read (issue #161 review): the
+            # per-recv timeout alone does not stop a client that trickles one
+            # byte just under the timeout, which would hold this handler thread
+            # (and, if clients are served sequentially, every other client) open.
+            deadline = time.monotonic() + SOCKET_TIMEOUT_S
             while b"\n" not in data:
+                if time.monotonic() > deadline:
+                    conn.sendall(b'{"error":"timeout"}\n')
+                    return
+                # Keep the in-flight recv from crossing the deadline: a client
+                # trickling one byte just under the per-recv timeout would
+                # otherwise hold the handler for an extra full recv timeout.
+                conn.settimeout(max(0.05, deadline - time.monotonic()))
                 chunk = conn.recv(4096)
                 if not chunk:
                     break
                 data += chunk
+                if len(data) > SOCKET_LINE_MAX:
+                    conn.sendall(b'{"error":"line too long"}\n')
+                    return
             if not data:
                 return
             try:
@@ -1056,6 +1176,8 @@ class Bridge:
 
             result = self._dispatch(cmd)
             conn.sendall((json.dumps(result) + "\n").encode())
+        except socket.timeout:
+            log.warning("socket client timed out")
         except Exception as e:
             log.error("socket handler error: %s", e)
         finally:
