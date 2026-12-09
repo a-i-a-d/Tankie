@@ -390,10 +390,14 @@ for f in "${BACKUP_WRITERS[@]}"; do
   if grep -nE '^[[:space:]]*cp ' "$f" | grep -i 'backup' | grep -v 'remove-destination'; then
     fail "$f: plain cp into a backup name; use cp -P --remove-destination after mktemp"
   fi
-  grep -qE 'BACKUP="\$\(mktemp "\$\{[A-Z_]+\}\.bak\.XXXXXX"\)"' "$f" \
-    || fail "$f: the backup name must come from mktemp (root creates it, O_EXCL)"
-  grep -qF 'cp -P --remove-destination -- "${' "$f" \
-    || fail "$f: backup copy must be cp -P --remove-destination (never follow a link)"
+  # Only files that actually write a backup (assign BACKUP=) must use the safe
+  # pattern; setup.sh no longer writes one (it delegates to setup-serial.sh, #176).
+  if grep -qE 'BACKUP=' "$f"; then
+    grep -qE 'BACKUP="\$\(mktemp "\$\{[A-Z_]+\}\.bak\.XXXXXX"\)"' "$f" \
+      || fail "$f: the backup name must come from mktemp (root creates it, O_EXCL)"
+    grep -qF 'cp -P --remove-destination -- "${' "$f" \
+      || fail "$f: backup copy must be cp -P --remove-destination (never follow a link)"
+  fi
 done
 ok "backups in setup.sh, setup-serial.sh and setup-brain.sh are made with mktemp and cp -P"
 
