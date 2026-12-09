@@ -551,6 +551,7 @@ print("C12: a failed stop write still publishes the new control state")
 
 def state_file_of(bridge):
     import json
+    bridge.state.flush()  # the state file is only written on a flush (issue #143)
     with open(bridge.cfg["state_file"]) as f:
         return json.load(f)
 

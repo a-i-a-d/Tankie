@@ -337,7 +337,8 @@ stops 500–750 ms after the last refresh.
   (250 ms keep-alive re-send of the active drive command; a `drive 0 0` is
   sent once and clears the active drive, so the keep-alive stops — issue
   #138), state store
-  (`/var/lib/tankie/state.json`), Unix socket (`/run/tankie/bridge.sock`).
+  (`/run/tankie/state.json` on tmpfs — issue #143; post-mortem copy at
+  `/var/lib/tankie/state.json`), Unix socket (`/run/tankie/bridge.sock`).
   Installed by `setup.sh` to `/usr/local/lib/tankie/bridge.py`.
 - `tankie-serial` (the installed name of `raspberry_pi/serial_bridge/tankie-serial.py`) — CLI: `drive --speed 50 --steer 0`, `pan 90`, `tilt 30`,
   `pan-rel 20`, `tilt-rel -10`, `center`, `sweep --axis pan --from 0 --to 180

@@ -58,7 +58,7 @@ VIDEO_URL = os.environ.get(
 # keep-alive that re-arms the ESP watchdog, so no re-issue thread is needed
 # here anymore.
 BRIDGE_SOCKET = os.environ.get("TANKIE_BRIDGE_SOCK", "/run/tankie/bridge.sock")
-STATE_FILE = os.environ.get("TANKIE_STATE_FILE", "/var/lib/tankie/state.json")
+STATE_FILE = os.environ.get("TANKIE_STATE_FILE", "/run/tankie/state.json")
 BRIDGE_TIMEOUT_S = 3.0
 
 # Font settings for text overlay on images
@@ -251,8 +251,10 @@ def bridge_command(cmd):
 def read_state():
     """Read the bridge state store (issue #33).
 
-    The bridge daemon writes /var/lib/tankie/state.json on every update
-    (last_state, link_up, watchdog_fired, ...). Missing/corrupt file -> {}.
+    The bridge daemon keeps the live state at /run/tankie/state.json (tmpfs,
+    issue #143: written at most once per state_flush_ms and only on change; a
+    post-mortem copy lands at /var/lib/tankie/state.json). Missing/corrupt
+    file -> {}.
     """
     try:
         with open(STATE_FILE) as f:

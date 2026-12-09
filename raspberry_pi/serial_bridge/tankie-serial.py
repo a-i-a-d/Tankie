@@ -60,7 +60,7 @@ DEFAULTS = {
     "serial_port": "/dev/ttyS0",
     "baud": 921600,
     "socket_path": "/run/tankie/bridge.sock",
-    "state_file": "/var/lib/tankie/state.json",
+    "state_file": "/run/tankie/state.json",
 }
 
 

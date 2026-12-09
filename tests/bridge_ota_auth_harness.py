@@ -176,6 +176,7 @@ check(sent and sent[-1].get("password") == 'a"b\\c', "forwarded unchanged: " + r
 # --- no password in logs or state -------------------------------------------
 print("L1: the password is absent from the logs and from state.json")
 state_path = b.state.path
+b.state.flush()  # the state file is only written on a flush (issue #143)
 with open(state_path) as f:
     state_text = f.read()
 logs = log_buf.getvalue()

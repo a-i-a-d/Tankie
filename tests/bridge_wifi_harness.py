@@ -421,6 +421,7 @@ check(esp.raw == [], "nothing written for the rejected command")
 print("S1: the password is absent from the logs and from state.json")
 rb, esp = real_bridge("secrets", mode=("error", "range", "pass"))
 rb._dispatch({"cmd": "set_wifi", "ssid": "tankie-lan", "pass": SECRET})
+rb.state.flush()  # the state file is only written on a flush (issue #143)
 with open(rb.state.path) as f:
     state_text = f.read()
 logs = log_buf.getvalue()

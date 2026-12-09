@@ -56,8 +56,8 @@ ok "tankie-serial.service references installed system paths only"
 
 # --- 3. serial-bridge config is a template with system paths -------------------
 CONF=raspberry_pi/conf/serial_bridge.yaml
-grep -q 'state_file: /var/lib/tankie/state.json' "${CONF}" \
-  || fail "serial_bridge.yaml state_file must be /var/lib/tankie/state.json"
+grep -q 'state_file: /run/tankie/state.json' "${CONF}" \
+  || fail "serial_bridge.yaml state_file must be /run/tankie/state.json"
 grep -q 'socket_path: /run/tankie/bridge.sock' "${CONF}" \
   || fail "serial_bridge.yaml socket_path must be /run/tankie/bridge.sock"
 ok "serial_bridge.yaml uses installed system paths"

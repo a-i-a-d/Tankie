@@ -126,7 +126,14 @@ DEFAULTS = {
     # the maintenance flag (cli counts as a human source while it is on).
     "control_start": {"drive": "human", "camera": "human"},
     "maintenance_start": False,
-    "state_file": "/var/lib/tankie/state.json",
+    # Issue #143: the state file lives on tmpfs (/run/tankie) so the steady-state
+    # churn never touches the SD card. It is written at most once per
+    # state_flush_ms window and only when the payload actually changed. A
+    # one-shot copy is written to state_post_mortem_path at shutdown for
+    # post-mortem inspection.
+    "state_file": "/run/tankie/state.json",
+    "state_flush_ms": 250,
+    "state_post_mortem_path": "/var/lib/tankie/state.json",
     "socket_path": "/run/tankie/bridge.sock",
     "log_level": "INFO",
 
@@ -339,10 +346,25 @@ def watchdog_interval_s():
 # State store
 # ---------------------------------------------------------------------------
 class StateStore:
-    """Thread-safe JSON state store written to disk on every update."""
+    """Thread-safe JSON state store (issue #143).
 
-    def __init__(self, path):
+    The in-memory state is the source of truth and is updated immediately on
+    every ``update()``. The on-disk file (on tmpfs, ``/run/tankie``) is written
+    at most once per ``flush_ms`` window and only when the payload - the state
+    minus the volatile ``updated_at`` stamp - actually changed, so the steady
+    state churn (10 Hz reflex traffic plus the ESP's 1 Hz state broadcast) no
+    longer rewrites the file dozens of times a second.
+
+    ``updated_at`` keeps bumping on every dirty update, so it reflects the last
+    *change*, not the last *write*. A one-shot copy is written to
+    ``post_mortem_path`` at shutdown (``post_mortem()``) for post-mortem
+    inspection, since tmpfs is cleared on reboot.
+    """
+
+    def __init__(self, path, flush_ms=250, post_mortem_path=None):
         self.path = path
+        self.flush_ms = flush_ms
+        self.post_mortem_path = post_mortem_path
         self._lock = threading.Lock()
         self._state = {
             "link_up": False,
@@ -356,6 +378,9 @@ class StateStore:
             "proto_ok": None,    # True/False after a hello; None before one
             "updated_at": None,
         }
+        self._dirty = False
+        self._last_written_payload = None
+        self._last_flush = 0.0
         self._ensure_dir()
 
     def _ensure_dir(self):
@@ -363,14 +388,75 @@ class StateStore:
         if d:
             os.makedirs(d, exist_ok=True)
 
+    def _payload(self):
+        """The state without the volatile ``updated_at`` stamp."""
+        return {k: v for k, v in self._state.items() if k != "updated_at"}
+
     def update(self, **kwargs):
         with self._lock:
             self._state.update(kwargs)
             self._state["updated_at"] = datetime.now(timezone.utc).isoformat()
-            tmp = self.path + ".tmp"
+            self._dirty = True
+
+    def _write_locked(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self._state, f, indent=2)
+        os.replace(tmp, self.path)
+        self._last_written_payload = self._payload()
+        self._dirty = False
+
+    def maybe_flush(self, now=None):
+        """Flush if dirty, the interval has elapsed, and the payload changed.
+
+        Called from the writer loop each keep-alive tick. Returns True when a
+        file write happened.
+        """
+        if now is None:
+            now = time.monotonic()
+        with self._lock:
+            if not self._dirty:
+                return False
+            if now - self._last_flush < self.flush_ms / 1000.0:
+                return False
+            if self._payload() == self._last_written_payload:
+                # Only ``updated_at`` moved since the last write: nothing to do.
+                self._dirty = False
+                self._last_flush = now
+                return False
+            self._write_locked()
+            self._last_flush = now
+            return True
+
+    def flush(self):
+        """Force a flush regardless of the interval (used at shutdown)."""
+        with self._lock:
+            if not self._dirty:
+                return False
+            if self._payload() == self._last_written_payload:
+                self._dirty = False
+                return False
+            self._write_locked()
+            return True
+
+    def post_mortem(self):
+        """Copy the current state to the durable path (best effort, at shutdown)."""
+        if not self.post_mortem_path:
+            return False
+        with self._lock:
+            snapshot = dict(self._state)
+        try:
+            d = os.path.dirname(self.post_mortem_path)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            tmp = self.post_mortem_path + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(self._state, f, indent=2)
-            os.replace(tmp, self.path)
+                json.dump(snapshot, f, indent=2)
+            os.replace(tmp, self.post_mortem_path)
+            return True
+        except OSError as e:
+            log.warning("post-mortem state copy failed: %s", e)
+            return False
 
     def read(self):
         with self._lock:
@@ -400,7 +486,11 @@ class Bridge:
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.state = StateStore(cfg["state_file"])
+        self.state = StateStore(
+            cfg["state_file"],
+            flush_ms=cfg.get("state_flush_ms", 250),
+            post_mortem_path=cfg.get("state_post_mortem_path"),
+        )
         self._stop = threading.Event()
         # Issue #194: watchdog pings. None = no pings (not under systemd's
         # watchdog). The threads are set in start(); _watchdog_healthy()
@@ -519,6 +609,10 @@ class Bridge:
             except OSError:
                 pass
         self.state.update(link_up=False)
+        # Issue #143: final flush of the tmpfs state file, then a one-shot copy
+        # to the durable path for post-mortem inspection (tmpfs is gone on reboot).
+        self.state.flush()
+        self.state.post_mortem()
         log.info("bridge stopped")
 
     # -- serial I/O ----------------------------------------------------------
@@ -955,6 +1049,10 @@ class Bridge:
 
             self._maybe_retry_hello(time.monotonic())
             self._watchdog_ping()
+            # Issue #143: piggyback the state-file flush on the keep-alive tick
+            # so the file is written at most once per window and only when the
+            # payload actually changed.
+            self.state.maybe_flush()
             time.sleep(keepalive_s)
 
     def _watchdog_healthy(self):

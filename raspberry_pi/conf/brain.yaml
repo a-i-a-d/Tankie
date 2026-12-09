@@ -114,7 +114,9 @@ reflex_arc_speed: 40
 
 # --- serial bridge (#33) ---
 bridge_socket: /run/tankie/bridge.sock
-state_file: /var/lib/tankie/state.json
+# The bridge's live state file (tmpfs, issue #143); the post-mortem copy is at
+# /var/lib/tankie/state.json.
+state_file: /run/tankie/state.json
 
 # --- live state snapshot (#210) ---
 # The brain writes its state (task, pending action, last VLM decision, reflex
