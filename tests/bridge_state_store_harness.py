@@ -24,6 +24,9 @@
 #   S7. updated_at bumps on a change, not on a flush.
 #   S8. flush() forces the pending write at shutdown.
 #   S9. post_mortem() copies the state to the durable path.
+#   S10. an unchanged payload is not rewritten after the window elapsed.
+#   S11. post_mortem(): no path -> False; an OSError on the way -> False.
+#   S12. flush() on an unchanged payload writes nothing.
 #
 # Usage: python3 tests/bridge_state_store_harness.py
 import importlib.util

@@ -457,6 +457,14 @@ class StateStore:
                 f.flush()
                 os.fsync(f.fileno())  # a power cut must not truncate the copy
             os.replace(tmp, self.post_mortem_path)
+            try:
+                dfd = os.open(d or ".", os.O_RDONLY)
+                try:
+                    os.fsync(dfd)  # the rename itself must survive a power cut
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass  # best-effort: the copy already succeeded
             return True
         except OSError as e:
             log.warning("post-mortem state copy failed: %s", e)
