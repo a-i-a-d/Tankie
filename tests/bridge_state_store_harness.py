@@ -165,6 +165,41 @@ with open(pm_path) as f:
 check(data["last_seq"] == 7 and data["link_up"] is True,
       "S9: post-mortem copy holds the current state")
 
+# S10. an unchanged payload is not rewritten, even after the window elapsed.
+s = make_store("s10")
+w = count_writes(s)
+s.update(last_seq=1)
+s.maybe_flush(now=1000.0)
+check(len(w) == 1, "S10: the first change writes once")
+s.update(last_seq=1)  # same value again: dirty, but the payload is unchanged
+s.maybe_flush(now=1000.3)
+check(len(w) == 1, "S10: an unchanged payload is not rewritten after the window")
+check(s._dirty is False, "S10: the unchanged update cleared the dirty flag")
+s.update(last_seq=2)
+s.maybe_flush(now=1000.6)
+check(len(w) == 2, "S10: a later real change writes again")
+
+# S11. post_mortem(): no path -> False; an OSError on the way -> False.
+s = make_store("s11")
+s.update(last_seq=3)
+check(s.post_mortem() is False, "S11: post_mortem() without a path returns False")
+afile = os.path.join(sandbox, "afile")
+with open(afile, "w"):
+    pass
+s_bad = make_store("s11b", post_mortem_path=os.path.join(afile, "pm.json"))
+s_bad.update(last_seq=4)
+check(s_bad.post_mortem() is False,
+      "S11: post_mortem() swallows an OSError, returns False")
+
+# S12. flush() on an unchanged payload writes nothing.
+s = make_store("s12")
+w = count_writes(s)
+s.update(last_seq=5)
+check(s.flush() is True, "S12: flush() writes a changed payload")
+s.update(last_seq=5)  # same value again
+check(s.flush() is False, "S12: flush() on an unchanged payload writes nothing")
+check(len(w) == 1, "S12: still exactly one file write")
+
 # --- summary -----------------------------------------------------------------
 shutil.rmtree(sandbox, ignore_errors=True)
 if failures:

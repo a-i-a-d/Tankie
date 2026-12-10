@@ -355,10 +355,11 @@ class StateStore:
     state churn (10 Hz reflex traffic plus the ESP's 1 Hz state broadcast) no
     longer rewrites the file dozens of times a second.
 
-    ``updated_at`` keeps bumping on every dirty update, so it reflects the last
-    *change*, not the last *write*. A one-shot copy is written to
-    ``post_mortem_path`` at shutdown (``post_mortem()``) for post-mortem
-    inspection, since tmpfs is cleared on reboot.
+    ``updated_at`` keeps bumping on every dirty update, so it reflects the
+    last time the state was updated, not the last time the file was written.
+    A one-shot copy is written to ``post_mortem_path`` at shutdown
+    (``post_mortem()``) for post-mortem inspection, since tmpfs is cleared on
+    reboot.
     """
 
     def __init__(self, path, flush_ms=250, post_mortem_path=None):
@@ -380,7 +381,8 @@ class StateStore:
         }
         self._dirty = False
         self._last_written_payload = None
-        self._last_flush = 0.0
+        # -inf: nothing was written yet, so the first dirty tick may flush.
+        self._last_flush = float("-inf")
         self._ensure_dir()
 
     def _ensure_dir(self):
@@ -452,6 +454,8 @@ class StateStore:
             tmp = self.post_mortem_path + ".tmp"
             with open(tmp, "w") as f:
                 json.dump(snapshot, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())  # a power cut must not truncate the copy
             os.replace(tmp, self.post_mortem_path)
             return True
         except OSError as e:
@@ -488,8 +492,9 @@ class Bridge:
         self.cfg = cfg
         self.state = StateStore(
             cfg["state_file"],
-            flush_ms=cfg.get("state_flush_ms", 250),
-            post_mortem_path=cfg.get("state_post_mortem_path"),
+            flush_ms=cfg.get("state_flush_ms", DEFAULTS["state_flush_ms"]),
+            post_mortem_path=cfg.get(
+                "state_post_mortem_path", DEFAULTS["state_post_mortem_path"]),
         )
         self._stop = threading.Event()
         # Issue #194: watchdog pings. None = no pings (not under systemd's
@@ -1051,8 +1056,13 @@ class Bridge:
             self._watchdog_ping()
             # Issue #143: piggyback the state-file flush on the keep-alive tick
             # so the file is written at most once per window and only when the
-            # payload actually changed.
-            self.state.maybe_flush()
+            # payload actually changed. An OSError (e.g. a full tmpfs) must not
+            # kill the writer thread: log it, keep the store dirty and retry on
+            # the next tick.
+            try:
+                self.state.maybe_flush()
+            except OSError as e:
+                log.warning("state flush failed, will retry: %s", e)
             time.sleep(keepalive_s)
 
     def _watchdog_healthy(self):

@@ -348,10 +348,14 @@ stops 500–750 ms after the last refresh.
   --reset` / `wifi` (query), `reboot` (or `--raw` to talk to the port
   directly). Installed by `setup.sh` as `tankie-serial` in `/usr/local/bin`.
 - `conf/serial_bridge.yaml` — single config source (serial_port, baud,
-  keepalive_ms, ack_timeout_ms, state_file, socket_path).
+  keepalive_ms, ack_timeout_ms, state_file, state_flush_ms,
+  state_post_mortem_path, socket_path).
   Installed by `setup.sh` to `/etc/tankie/serial_bridge.yaml`;
   `--config` wins, then the installed system config, then the checkout-relative
-  `conf/` (dev execution).
+  `conf/` (dev execution). An installed config that still pins
+  `state_file: /var/lib/tankie/state.json` keeps working (the state file then
+  stays on the SD card, issue #143); `--reset-config` restores the new
+  defaults.
 - `tankie-serial.service` — systemd unit (`Type=notify`, `WatchdogSec=5`,
   `Restart=always`, dialout group), installed by `setup.sh` to `/etc/systemd/system`.
   References only installed system paths. The bridge sends `READY=1` after the serial
