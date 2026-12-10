@@ -38,7 +38,8 @@ TimeoutStartSec=15
 User=pi
 Group=pi
 SupplementaryGroups=dialout
-# /var/lib/tankie is where the state file lives.
+# /var/lib/tankie holds the task file and the state post-mortem copy (issue
+# #143); the live state file is on tmpfs (/run/tankie/state.json).
 WorkingDirectory=/var/lib/tankie
 ExecStart=/usr/bin/python3 /usr/local/lib/tankie/bridge.py --config /etc/tankie/serial_bridge.yaml
 # Restart=always covers crashes, watchdog timeouts and clean exits alike.

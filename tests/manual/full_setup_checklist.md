@@ -162,10 +162,10 @@ toolchain first (see the prerequisites in
   it reports a different protocol. Re-flash the firmware (section 2).
 - [ ] **The state file is the same data.**
   ```bash
-  sudo cat /var/lib/tankie/state.json
+  cat /run/tankie/state.json
   ```
   Expected: the same keys as above, with `updated_at` set.
-  If it fails: check that `state_file` in `serial_bridge.yaml` is `/var/lib/tankie/state.json`.
+  If it fails: check that `state_file` in `serial_bridge.yaml` is `/run/tankie/state.json`.
 - [ ] **The bridge logs the hello and the modes.**
   ```bash
   journalctl -u tankie-serial | grep -E 'hello: proto|control: drive'

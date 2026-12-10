@@ -103,8 +103,10 @@ The brain (`python3 -m brain`: reflex and deliberation loops) runs as
   existing file is never overwritten. `sudo bash setup.sh --reset-config` (or
   `setup-brain.sh --reset-config`) replaces it and keeps a backup named
   `brain.yaml.MMDDhhmmss`.
-- State and data: `/var/lib/tankie/` (`state.json`, `task.json`) and
-  `/var/lib/tankie/brain/` (data log). Owned by `pi`.
+- State and data: the live bridge state is `/run/tankie/state.json` (tmpfs —
+  issue #143; the bridge writes a post-mortem copy to
+  `/var/lib/tankie/state.json` at shutdown). `/var/lib/tankie/` also holds
+  `task.json` and `/var/lib/tankie/brain/` (data log). Owned by `pi`.
 - The unit runs as `pi` and starts after `tankie-serial.service`. It is always
   restarted when it exits.
 

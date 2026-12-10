@@ -21,7 +21,7 @@
 #   bridge-safety  - the serial-bridge safety-net guard (issue #98):
 #                    py_compile bridge.py + the offline bridge harnesses
 #                    (command timeout / keep-alive / auto-profile / set_wifi /
-#                    control modes / watchdog / proto). The command-timeout harness guards the net
+#                    control modes / watchdog / proto / state store). The command-timeout harness guards the net
 #                    that stops the tank if the brain process dies.
 #
 #   vlm-bench      - the VLM-benchmark tool guard (issue #81): py_compile the
@@ -144,6 +144,8 @@ jobs:
         run: python tests/bridge_watchdog_harness.py
       - name: Run the bridge protocol-version harness (issue #200, #144)
         run: python tests/bridge_proto_harness.py
+      - name: Run the bridge state-store harness (issue #143)
+        run: python tests/bridge_state_store_harness.py
 
   vlm-bench:
     runs-on: ubuntu-latest

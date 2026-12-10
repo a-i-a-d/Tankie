@@ -230,7 +230,9 @@ class BrainConfig:
     # keeps it (it resumes when drive goes back to ai). Either way the pending
     # action is cleared and the brain sends nothing while drive is human.
     human_mode_task: str = "cancel"
-    state_file: str = "/var/lib/tankie/state.json"
+    # The bridge's live state file (tmpfs, issue #143); the post-mortem copy
+    # is at /var/lib/tankie/state.json. Override to point elsewhere.
+    state_file: str = "/run/tankie/state.json"
     # --- task file (T6, #82; Q5/A5: the cross-process task channel) ---
     # brain_cli.py / the MCP server write the task here; Brain polls it
     # into the in-memory TaskQueue each tick (one tiny read).

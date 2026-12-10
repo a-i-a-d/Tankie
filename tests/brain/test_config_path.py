@@ -31,7 +31,7 @@ def test_explicit_path_wins_over_env_var(tmp_path):
 def test_empty_env_var_falls_back_to_default_path():
     # An empty value must not point the loader at "" (cwd); the repo conf is used.
     cfg = load_config(env={"TANKIE_BRAIN_CONFIG": ""})
-    assert cfg.state_file == "/var/lib/tankie/state.json"
+    assert cfg.state_file == "/run/tankie/state.json"
 
 
 def test_missing_env_file_falls_back_to_defaults(tmp_path):

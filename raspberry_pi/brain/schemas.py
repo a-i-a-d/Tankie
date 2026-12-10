@@ -151,8 +151,9 @@ class TankState(_Strict):
     """Snapshot of the tank state (from the bridge state file, #33).
 
     Mirrors the ``state`` broadcast the ESP sends over the serial link and
-    the bridge stores at ``/var/lib/tankie/state.json``. All fields are
-    optional because the bridge may not have received every field yet.
+    the bridge stores at ``/run/tankie/state.json`` (tmpfs — issue #143).
+    All fields are optional because the bridge may not have received every
+    field yet.
     """
 
     link_up: bool = False

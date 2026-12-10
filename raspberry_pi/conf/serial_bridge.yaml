@@ -95,7 +95,14 @@ ack_timeout_ms: 500
 
 # State store: written by the bridge, read by the brain, brain_cli and
 # ai_control.py (the Pi UI asks the bridge over the socket instead).
-state_file: /var/lib/tankie/state.json
+# Issue #143: the live state file lives on tmpfs (/run/tankie) so the steady
+# state churn never touches the SD card. It is written at most once per
+# state_flush_ms and only when the payload changed; a one-shot post-mortem
+# copy is written to state_post_mortem_path at shutdown (tmpfs is cleared on
+# reboot). Override state_file here to point consumers elsewhere.
+state_file: /run/tankie/state.json
+state_flush_ms: 250
+state_post_mortem_path: /var/lib/tankie/state.json
 
 # Unix socket: the CLI sends commands to the bridge daemon over this socket.
 socket_path: /run/tankie/bridge.sock

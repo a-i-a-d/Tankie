@@ -2,12 +2,12 @@
 
 Talks to the Pi bridge daemon over its Unix socket (one JSON line in -> one
 JSON line out) and reads the tank state from the bridge state store
-(``/var/lib/tankie/state.json``). This is the same path ``ai_control.py`` and
+(``/run/tankie/state.json``, tmpfs — issue #143). This is the same path ``ai_control.py`` and
 the CLI (``tankie-serial``) use, so it exercises the real control link.
 
 Config keys (all optional, sensible defaults):
     socket_path  — default ``/run/tankie/bridge.sock``
-    state_file   — default ``/var/lib/tankie/state.json``
+    state_file   — default ``/run/tankie/state.json``
     timeout_s    — socket timeout, default 3.0
 """
 
@@ -21,7 +21,7 @@ from typing import Any, List, Mapping, Tuple
 from .base import Adapter
 
 DEFAULT_SOCKET = "/run/tankie/bridge.sock"
-DEFAULT_STATE = "/var/lib/tankie/state.json"
+DEFAULT_STATE = "/run/tankie/state.json"
 DEFAULT_TIMEOUT_S = 3.0
 
 
