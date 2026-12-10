@@ -22,7 +22,7 @@ separate box bolted on top whose only job here is to turn the CSI camera
 | `conf/` | All Pi config files in one place (issue #48). |
 | `conf/flash.conf` | Shared flash configuration (serial port/baud, OTA URL, AP name/password, OTA login `OTA_USER`/`OTA_PASS`, filesystem toggle). Sourced by both flash scripts; env overrides win. `setup.sh` installs it to `/etc/tankie/flash.conf` (kept if present; `--reset-config` backs it up and replaces it), which the installed helpers read. |
 | `conf/mediamtx.yml` | The mediamtx configuration: two on-demand streams from the one camera (`cam` 1080p30 for humans, `cam_low` 480p15 for the AI). |
-| `conf/serial_bridge.yaml` | Serial-bridge configuration (serial_port, baud, keepalive_ms, ack_timeout_ms, command_timeout_ms, command_timeout_ms_human (500 ms, human drives), control_start (drive/camera `ai`|`human`, default human), maintenance_start (default false; the CLI needs it on), state_file, socket_path). See `docs/serial-protocol.md`, "Bridge socket: control modes". Auto-discovered by `bridge.py` / `tankie-serial` as: `--config` wins, then the installed `/etc/tankie/serial_bridge.yaml`, then the checkout-relative `conf/` (dev execution). |
+| `conf/serial_bridge.yaml` | Serial-bridge configuration (serial_port, baud, keepalive_ms, link_silence_ms, ack_timeout_ms, command_timeout_ms, command_timeout_ms_human (500 ms, human drives), control_start (drive/camera `ai`|`human`, default human), maintenance_start (default false; the CLI needs it on), state_file, socket_path). See `docs/serial-protocol.md`, "Bridge socket: control modes". Auto-discovered by `bridge.py` / `tankie-serial` as: `--config` wins, then the installed `/etc/tankie/serial_bridge.yaml`, then the checkout-relative `conf/` (dev execution). |
 | `brain/` | The AI brain package (issue #72, Phase 1 T1): the Pydantic contract every later task speaks in (`schemas.py`), the single-config-source loader (`config.py`), and `requirements.txt`. Phase 1 is scaffolding only — the reflex/deliberation loops land in Phase 2 (issue #69). |
 | `conf/brain.yaml` | The brain's single config source (LocalAI URL/key, models, loop rates, camera, bridge, data log, `auto_profile`, timeouts). Installed to `/etc/tankie/brain.yaml` by `brain/setup-brain.sh`. Precedence: env var > this file > built-in defaults (`brain/config.py`). |
 | `brain/setup-brain.sh` | Idempotent installer for the brain service (issue #191), called by `setup.sh`: venv + deps, package copy, config (kept unless `--reset-config`), unit. See [AI brain service](#ai-brain-service-issue-191). |
@@ -353,6 +353,12 @@ sudo systemctl restart tankie-serial        # restart (the motors stop until the
 
 Keep `keepalive_ms` well below `WatchdogSec / 2` (2500 ms). The watchdog pings from the
 writer loop, so a longer keep-alive period would make the pings late.
+
+`link_silence_ms` (default 3000) is the ESP-liveness window (issue #144): when no line
+arrives from the ESP for that long, the bridge marks the link down and fails closed - the
+active drive is cleared, the drive mode switches to human and one stop is written - and
+the UI and CLI show `link_up: false`. Every received line refreshes the window; `0`
+disables the check. Keep it comfortably above the ESP's 1 Hz state-line period.
 
 ## Control-path latency (issue #202)
 

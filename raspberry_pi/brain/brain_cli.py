@@ -170,6 +170,8 @@ def _render_pretty(state: dict) -> str:
             lines.append(f"  {key}: {tank.get(key)}")
     if tank.get("link_up") is not None:
         lines.append(f"  link_up: {tank.get('link_up')}")
+    if tank.get("last_rx_at") is not None:
+        lines.append(f"  last_rx_at: {tank.get('last_rx_at')}")
     if tank.get("watchdog_fired") is not None:
         lines.append(f"  watchdog_fired: {tank.get('watchdog_fired')}")
     if not tank:

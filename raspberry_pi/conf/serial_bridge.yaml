@@ -20,6 +20,12 @@ baud: 921600
 # so the ESP8266 watchdog (SERIAL_WATCHDOG_MS = 1000 ms) never fires while
 # the tank is supposed to be moving. 250 ms gives 4x margin.
 keepalive_ms: 250
+# Issue #144: ESP-liveness window (ms). When no line arrives from the ESP for
+# this long, the bridge marks the link down and fails closed (active drive
+# cleared, drive mode human, one stop) until a line arrives again. Every
+# received line refreshes the window; 0 disables the check. Must match the
+# bridge.py DEFAULTS (tests/brain/test_ui_config_drift.py).
+link_silence_ms: 3000
 
 # ---------------------------------------------------------------------------
 # Command timeout (issue #98, safety)

@@ -348,7 +348,7 @@ stops 500–750 ms after the last refresh.
   --reset` / `wifi` (query), `reboot` (or `--raw` to talk to the port
   directly). Installed by `setup.sh` as `tankie-serial` in `/usr/local/bin`.
 - `conf/serial_bridge.yaml` — single config source (serial_port, baud,
-  keepalive_ms, ack_timeout_ms, state_file, state_flush_ms,
+  keepalive_ms, link_silence_ms, ack_timeout_ms, state_file, state_flush_ms,
   state_post_mortem_path, socket_path).
   Installed by `setup.sh` to `/etc/tankie/serial_bridge.yaml`;
   `--config` wins, then the installed system config, then the checkout-relative
