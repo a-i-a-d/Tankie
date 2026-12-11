@@ -9,7 +9,7 @@ the tank never moved.
 
 The fix (bridge.py):
   * the reader stamps _last_rx_at (monotonic) and _last_rx_wall (ISO) with
-    every received line -- any line counts, JSON or not;
+    every received line -- any non-empty line counts, JSON or not;
   * _check_link_silence (writer loop, link_silence_ms window, default 3000)
     fails the link closed once -- active drive cleared, drive mode -> human,
     one best-effort stop, control published -- and fails it open again when a
@@ -18,8 +18,9 @@ The fix (bridge.py):
     after the grace period; the serial-reopen path keeps the stale stamp, so
     a dropped-then-dead link stays down (issue #161 review).
 
-Scenarios L1-L12 below; all deterministic (injected now=) except L10-L12,
-which run the real reader/writer loops with short windows. Stubs: serial and
+Scenarios L1-L15 below; all deterministic (injected now=) except L10-L12,
+which run the real reader/writer loops with short windows, and L14, which
+runs a real start()/stop() cycle. Stubs: serial and
 yaml, as in bridge_proto_harness.py. Run: python3 tests/bridge_link_liveness_harness.py
 """
 import importlib.util
@@ -52,6 +53,21 @@ class _Serial:
     def __init__(self, *a, **k):
         pass
 
+    # L14 runs a real start()/stop(): an idle port (no data, no error) keeps
+    # the reader loop out of the reopen-backoff path.
+    @property
+    def in_waiting(self):
+        return 0
+
+    def read(self, n=1):
+        return b""
+
+    def write(self, data):
+        return len(data)
+
+    def reset_input_buffer(self):
+        pass
+
     def close(self):
         pass
 
@@ -78,7 +94,11 @@ def make_bridge(**overrides):
     _n["bridge"] += 1
     cfg = dict(mod.DEFAULTS)
     cfg["state_file"] = os.path.join(sandbox, "state-%d.json" % _n["bridge"])
+    cfg["state_post_mortem_path"] = os.path.join(sandbox, "pm-%d.json" % _n["bridge"])
     cfg["socket_path"] = os.path.join(sandbox, "bridge.sock")
+    # _connect_serial() checks os.path.exists(port) before opening; /dev/null
+    # always exists, and the stub Serial ignores the port anyway (L14).
+    cfg["serial_port"] = "/dev/null"
     cfg["ack_timeout_ms"] = 2000
     cfg.update(overrides)
     b = mod.Bridge(cfg)
@@ -257,6 +277,7 @@ deadline = time.monotonic() + 2.0
 while time.monotonic() < deadline and b._last_rx_at is None:
     time.sleep(0.01)
 stamp_mono, stamp_wall = b._last_rx_at, b._last_rx_wall
+b._stop.set()  # exit the reader loop promptly (no busy-spin on FakeSerial)
 stop_ev.set()
 rt.join(2)
 check(stamp_mono is not None and stamp_wall is not None,
@@ -271,10 +292,11 @@ rt.start()
 deadline = time.monotonic() + 2.0
 while time.monotonic() < deadline and b._last_rx_at is None:
     time.sleep(0.01)
+b._stop.set()  # exit the reader loop promptly (no busy-spin on FakeSerial)
 stop_ev.set()
 rt.join(2)
 check(b._last_rx_at is not None,
-      "L11: a non-JSON line stamps the liveness too (any line counts)")
+      "L11: a non-JSON line stamps the liveness too (any non-empty line counts)")
 
 # --- L12: the real writer loop fails a silent link closed -----------------------------
 b = make_bridge(link_silence_ms=150, keepalive_ms=50)
@@ -283,6 +305,9 @@ b._control["drive"] = "ai"
 b._active_drive = {"speed": 50, "steer": 0, "source": "ai"}
 b._last_rx_at = time.monotonic() - 1.0
 b._last_rx_wall = "2026-12-10T00:00:00+00:00"
+# Isolate the silence check from the command timeout (review question): a
+# fresh stamp means _check_command_timeout cannot fire inside this window.
+b._last_cmd_ms = int(time.time() * 1000)
 wt = threading.Thread(target=b._writer_loop, daemon=True)
 wt.start()
 deadline = time.monotonic() + 3.0
@@ -305,6 +330,33 @@ check(len([o for o in b.sent if o.get("cmd") == "stop"]) == 1,
       "L12: recovery adds no second stop")
 b._stop.set()
 wt.join(2)
+
+# --- L13: the re-open path keeps the stale liveness stamp -----------------------------
+b = make_bridge()
+old = time.monotonic() - 30
+b._last_rx_at = old
+b._connect_serial = lambda: True  # the port "reconnects" on the first try
+reopened = b._reopen_serial_with_backoff()
+check(reopened and b._last_rx_at == old,
+      "L13: the re-open path keeps the stale stamp (dropped-then-dead stays down)")
+
+# --- L14: start() seeds the liveness window (real start/stop cycle) --------------------
+b = make_bridge()
+b.start()
+seeded = b._last_rx_at is not None
+b.stop()
+check(seeded,
+      "L14: start() seeds _last_rx_at, so an open-but-silent port goes down "
+      "after the grace period")
+
+# --- L15: last_rx_at is published even when the check is disabled ----------------------
+b = make_bridge(link_silence_ms=0)
+b.state.update(link_up=True)
+b._last_rx_at = time.monotonic()
+b._last_rx_wall = "2026-12-10T00:00:03+00:00"
+b._check_link_silence(time.monotonic())
+check(b.state.read().get("last_rx_at") == "2026-12-10T00:00:03+00:00",
+      "L15: last_rx_at is published even when the silence check is disabled")
 
 print()
 if failures:

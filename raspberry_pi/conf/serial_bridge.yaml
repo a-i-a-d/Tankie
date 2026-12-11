@@ -24,7 +24,7 @@ keepalive_ms: 250
 # this long, the bridge marks the link down and fails closed (active drive
 # cleared, drive mode human, one stop) until a line arrives again. Every
 # received line refreshes the window; 0 disables the check. Must match the
-# bridge.py DEFAULTS (tests/brain/test_ui_config_drift.py).
+# bridge.py DEFAULTS (pinned by tests/bridge_link_liveness_harness.py L1).
 link_silence_ms: 3000
 
 # ---------------------------------------------------------------------------

@@ -112,7 +112,7 @@ DEFAULTS = {
     # long, the bridge marks the link down and fails closed (active drive
     # cleared, drive mode -> human, one stop). Every received line refreshes
     # the window. 0 disables the check. Must match the shipped yaml template
-    # (tests/brain/test_ui_config_drift.py).
+    # (pinned by tests/bridge_link_liveness_harness.py L1).
     "link_silence_ms": 3000,
     "ack_timeout_ms": 500,
     # Issue #98 (safety): if the client (brain) stops sending `drive`
@@ -944,7 +944,8 @@ class Bridge:
             if not line:
                 continue
             log.debug("rx: %r", line)
-            # Issue #144: liveness stamp. Any line proves the ESP is alive.
+            # Issue #144: liveness stamp. Any non-empty line proves the ESP
+            # is alive (empty lines carry no payload and do not refresh it).
             # Plain attribute stores (atomic, no lock -- same reasoning as
             # _hello_requested_at): _check_link_silence in the writer loop
             # reads them and publishes the wall-clock form to the state file,
@@ -1089,6 +1090,14 @@ class Bridge:
         at most once per value -- the second-truncated ISO string changes at
         most 1 Hz, so the #143 change detection keeps the write rate low.
 
+        The transition is computed from ``state.link_up`` and committed after
+        the locks are released, so small race windows remain: a line arriving
+        between the release and the commit can be clobbered (and flipped back
+        by the next tick), a final in-flight tick can set the link up after
+        ``stop()``, and a keep-alive failure can be undone by the next tick
+        while lines still arrive. All are self-healing and cosmetic -- the
+        next tick settles the value.
+
         Called from the writer loop with an injected monotonic ``now``.
         """
         if now is None:
@@ -1125,16 +1134,18 @@ class Bridge:
                 if switched:
                     self._control["drive"] = "human"
             self._active_drive = None
+            stop_sent = False
             try:
-                self._send_line({"cmd": "stop"})
+                stop_sent = bool(self._send_line({"cmd": "stop"}))
             except Exception as e:
                 log.error("stop after link silence failed: %s", e)
         if switched:
             self._publish_control()  # re-takes both locks; release first
         self.state.update(link_up=False)
         log.warning("link down: no ESP line for %.1f s (> %.1f s) -- drive "
-                    "cleared, drive mode human, one stop sent",
-                    now - last, self._link_silence_s)
+                    "cleared, drive mode human, %s",
+                    now - last, self._link_silence_s,
+                    "stop sent" if stop_sent else "stop NOT sent")
 
     def _writer_loop(self):
         keepalive_s = self.cfg["keepalive_ms"] / 1000.0
