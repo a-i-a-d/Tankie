@@ -527,6 +527,8 @@
 
     var s = (b && b.last_state) || {};
     text("st-link", b ? (b.link_up ? "up" : "DOWN") : "unreachable (" + (last && last.bridge_error ? last.bridge_error : "no state") + ")");
+    var linkdd = document.getElementById("st-link");
+    if (linkdd) linkdd.className = (b && !b.link_up) ? "st-down" : "";
     text("st-battery", typeof s.battery === "number" ? s.battery + " V" : "–");
     text("st-speed", typeof s.speed === "number" ? s.speed + " / " + (typeof s.steer === "number" ? s.steer : "–") : "–");
     text("st-watchdog", b ? (b.watchdog_fired ? "FIRED (the ESP stopped the motors; clears on ESP reboot)" : "ok") : "–");

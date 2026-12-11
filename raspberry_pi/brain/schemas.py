@@ -166,6 +166,9 @@ class TankState(_Strict):
     net_ip: Optional[str] = None
     watchdog_fired: bool = False
     updated_at: Optional[datetime] = None
+    # Issue #144: wall-clock ISO of the last line the bridge received from the
+    # ESP (null until the first line). Diagnostic only; brain_cli shows it.
+    last_rx_at: Optional[str] = None
 
 
 class HumanDriveSample(_Strict):

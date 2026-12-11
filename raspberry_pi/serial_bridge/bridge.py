@@ -108,6 +108,12 @@ DEFAULTS = {
     "serial_port": "/dev/ttyS0",
     "baud": 921600,
     "keepalive_ms": 250,
+    # Issue #144: link liveness. When no line arrives from the ESP for this
+    # long, the bridge marks the link down and fails closed (active drive
+    # cleared, drive mode -> human, one stop). Every received line refreshes
+    # the window. 0 disables the check. Must match the shipped yaml template
+    # (pinned by tests/bridge_link_liveness_harness.py L1).
+    "link_silence_ms": 3000,
     "ack_timeout_ms": 500,
     # Issue #98 (safety): if the client (brain) stops sending `drive`
     # commands for this long, the bridge clears the active drive and sends
@@ -369,6 +375,9 @@ class StateStore:
         self._lock = threading.Lock()
         self._state = {
             "link_up": False,
+            # Issue #144: wall-clock ISO of the last line received from the
+            # ESP (null until the first line arrives).
+            "last_rx_at": None,
             "last_ack_ms": 0,
             "last_seq": 0,
             "last_command": None,
@@ -572,6 +581,16 @@ class Bridge:
         self._hello_requested_at = None
         self._hello_retried = False
         self._hello_retry_s = self.HELLO_RETRY_S
+        # Issue #144: link liveness. _last_rx_at is the monotonic time of the
+        # last line received from the ESP (any line counts, JSON or not);
+        # _last_rx_wall is its wall-clock ISO form for the state file;
+        # _rx_wall_published is the value already published there. Written by
+        # the reader thread, read by _check_link_silence in the writer loop:
+        # atomic attribute stores, no lock needed (same reasoning as above).
+        self._last_rx_at = None
+        self._last_rx_wall = None
+        self._rx_wall_published = None
+        self._link_silence_s = self.cfg["link_silence_ms"] / 1000.0
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -579,6 +598,10 @@ class Bridge:
         log.info("starting bridge: port=%s baud=%d keepalive=%dms",
                  self.cfg["serial_port"], self.cfg["baud"], self.cfg["keepalive_ms"])
         self._open_serial()
+        # Issue #144: seed the liveness window at open. An ESP that keeps the
+        # port open but never sends a line goes down after link_silence_s
+        # instead of reporting link-up forever (issue #144).
+        self._last_rx_at = time.monotonic()
         # Issue #212: the ESP sends hello only at boot. Ask for it now, so a
         # bridge restart while the ESP keeps running still learns the proto.
         # Firmware without the command ignores the line.
@@ -921,6 +944,15 @@ class Bridge:
             if not line:
                 continue
             log.debug("rx: %r", line)
+            # Issue #144: liveness stamp. Any non-empty line proves the ESP
+            # is alive (empty lines carry no payload and do not refresh it).
+            # Plain attribute stores (atomic, no lock -- same reasoning as
+            # _hello_requested_at): _check_link_silence in the writer loop
+            # reads them and publishes the wall-clock form to the state file,
+            # so the reader hot path stays free of state writes (#143).
+            self._last_rx_at = time.monotonic()
+            self._last_rx_wall = datetime.now(timezone.utc).isoformat(
+                timespec="seconds")
 
             msg = self._extract_json(line)
             if msg is None:
@@ -970,12 +1002,16 @@ class Bridge:
             self._hello_requested_at = time.monotonic()
             if self._connect_serial():
                 # Re-request the hello handshake. link_up is set by _on_hello
-                # once the ESP acks it, so a dead ESP (port open but no hello)
-                # does not report link-up with an unestablished protocol
-                # (issue #161 review). Note the fresh-start path (start())
-                # reports link_up optimistically once the port opens -- that is
-                # pre-existing; the recovery path intentionally waits for the
-                # hello so a dropped-then-dead link is not reported as up.
+                # once the ESP acks it, and by _check_link_silence once a line
+                # arrives within link_silence_ms, so a dead ESP (port open but
+                # silent) does not report link-up with an unestablished
+                # protocol (issue #161 review, issue #144). The recovery path
+                # intentionally does NOT reset _last_rx_at: a dropped-then-dead
+                # link keeps its stale stamp and stays down until a line
+                # proves the ESP is alive again. The fresh-start path (start())
+                # seeds _last_rx_at, so a port that opens but stays silent goes
+                # down after the link_silence_ms grace period instead of
+                # reporting link-up forever.
                 self._send_hello_request()
                 log.info("serial link re-opened; awaiting hello handshake")
                 return True
@@ -1035,6 +1071,82 @@ class Bridge:
                     stale_ms, timeout_ms, drive.get("class", "ai"))
         self.state.update(command_timeout_fired=True)
 
+    def _check_link_silence(self, now=None):
+        """Issue #144: link liveness -- fail closed when the ESP goes quiet.
+
+        The reader stamps ``_last_rx_at`` (monotonic) and ``_last_rx_wall``
+        (ISO) with every line it receives; any line counts, JSON or not. When
+        no line arrives for ``link_silence_s`` the link is down: clear the
+        active drive, switch the drive mode to human (the safest default, like
+        the kill switch) and write one best-effort stop -- the same fail-closed
+        pattern a protocol mismatch uses. When a line arrives again the link
+        comes back up; the drive mode stays human until the user or the ESP
+        switches it back. Transitions fire once: an already-down link (e.g. a
+        read error re-opened the port but nothing arrived) does not re-send the
+        stop every tick, and the reopen path deliberately keeps the stale stamp
+        so a dropped-then-dead link stays down (issue #161 review).
+
+        Also publishes ``last_rx_at`` (the wall-clock form) to the state store,
+        at most once per value -- the second-truncated ISO string changes at
+        most 1 Hz, so the #143 change detection keeps the write rate low.
+
+        The transition is computed from ``state.link_up`` and committed after
+        the locks are released, so small race windows remain: a line arriving
+        between the release and the commit can be clobbered (and flipped back
+        by the next tick), a final in-flight tick can set the link up after
+        ``stop()``, and a keep-alive failure can be undone by the next tick
+        while lines still arrive. All are self-healing and cosmetic -- the
+        next tick settles the value.
+
+        Called from the writer loop with an injected monotonic ``now``.
+        """
+        if now is None:
+            now = time.monotonic()
+        if (self._last_rx_wall is not None
+                and self._last_rx_wall != self._rx_wall_published):
+            try:
+                self.state.update(last_rx_at=self._last_rx_wall)
+                self._rx_wall_published = self._last_rx_wall
+            except Exception as e:
+                log.warning("last_rx_at state write failed: %s", e)
+        if self._link_silence_s <= 0:
+            return  # the check is disabled (link_silence_ms: 0)
+        last = self._last_rx_at
+        if last is None:
+            return  # the port never opened (or was never connected): no verdict
+        link_up = bool(self.state.read().get("link_up"))
+        alive = (now - last) <= self._link_silence_s
+        if alive == link_up:
+            return  # no transition
+        if alive:
+            # A line arrived within the window again: the link is back up.
+            # (Nothing else to fail open -- the drive mode stays human until
+            # the user or the ESP switches it back.)
+            log.info("link up: ESP line received within %.1f s",
+                     self._link_silence_s)
+            self.state.update(link_up=True)
+            return
+        # Silence longer than the window: fail closed, like a mismatch (#144).
+        switched = False
+        with self._active_drive_lock:
+            with self._mode_lock:
+                switched = self._control["drive"] != "human"
+                if switched:
+                    self._control["drive"] = "human"
+            self._active_drive = None
+            stop_sent = False
+            try:
+                stop_sent = bool(self._send_line({"cmd": "stop"}))
+            except Exception as e:
+                log.error("stop after link silence failed: %s", e)
+        if switched:
+            self._publish_control()  # re-takes both locks; release first
+        self.state.update(link_up=False)
+        log.warning("link down: no ESP line for %.1f s (> %.1f s) -- drive "
+                    "cleared, drive mode human, %s",
+                    now - last, self._link_silence_s,
+                    "stop sent" if stop_sent else "stop NOT sent")
+
     def _writer_loop(self):
         keepalive_s = self.cfg["keepalive_ms"] / 1000.0
         while not self._stop.is_set():
@@ -1060,6 +1172,8 @@ class Bridge:
                             log.error("keep-alive send failed: %s", e)
                             self.state.update(link_up=False)
 
+            # Issue #144: fail the link closed when the ESP goes quiet.
+            self._check_link_silence(time.monotonic())
             self._maybe_retry_hello(time.monotonic())
             self._watchdog_ping()
             # Issue #143: piggyback the state-file flush on the keep-alive tick
